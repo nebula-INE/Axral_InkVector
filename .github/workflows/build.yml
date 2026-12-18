@@ -42,7 +42,7 @@ jobs:
           - name: Windows
             os: windows-latest
           - name: macOS
-            os: macos-14
+            os: macos-13
           - name: Linux
             os: ubuntu-22.04
     defaults:
