@@ -1,12 +1,33 @@
-# VektorStudio — Full Edition (Phase 1-4)
+# InkVector — Axral Vector Illustration Studio
 
-**次世代ベクタークリエイティブスタジオ**  
-`vektorstudio.py` 単一ファイル・約3900行・PySide6
+> **新しい共通実装:** `web/` は React + TypeScript + SVG によるWeb版と、同じ画面を使うTauriデスクトップ版の開発基盤です。従来のPySide6版は移行期間中のレガシー実装として維持します。既存機能の移植が完了するまでは削除しません。
 
-## セットアップ
+## Web版 / デスクトップ版（新実装）
 
 ```bash
-pip install PySide6 lxml
+cd web
+npm install
+npm run dev
+```
+
+ブラウザで `http://localhost:1420` を開きます。
+
+デスクトップ版の開発・ビルドにはRustのツールチェーンと各OSのTauri前提ライブラリが必要です。
+
+```bash
+cd web
+npm run desktop:dev
+npm run desktop:build
+```
+
+現段階の共通基盤には、SVGキャンバス、ペンによるパス作成、SVGの読み込み・書き出し、レイヤー/ドキュメントモデル、ユニットテストが含まれます。既存版のブラシ、筆圧、ノード編集、メッシュ、漫画機能などは、回帰テストを追加しながら順次移植します。
+
+## 既存PySide6版（移行期間中）
+
+以下は既存デスクトップ版の起動方法です。Web/Tauri版への機能移行が完了するまで保持します。
+
+```bash
+pip install -r requirements.txt
 python vektorstudio.py
 ```
 
