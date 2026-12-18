@@ -25,6 +25,8 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: "22"
+      - name: Upgrade npm
+        run: npm install --global npm@11.21.1
       - name: Install dependencies
         run: npm install
       - name: Report dependency advisories
@@ -61,6 +63,8 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: "22"
+      - name: Upgrade npm
+        run: npm install --global npm@11.21.1
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
       - name: Install Linux Tauri dependencies
