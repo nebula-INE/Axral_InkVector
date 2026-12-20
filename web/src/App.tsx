@@ -169,7 +169,7 @@ export default function App() {
       return;
     }
 
-    if (tool === "hand" || activeLayer.locked || !activeLayer.visible) return;
+    if (activeLayer.locked || !activeLayer.visible) return;
     const drawingTool = tool as "pen" | "rectangle" | "ellipse" | "line";
     setSelectedPathId(null);
     setSelectedLayerId(null);
