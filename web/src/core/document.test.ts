@@ -85,6 +85,23 @@ describe("InkVector document foundation", () => {
     expect(removePath(removed, "layer-1", "missing")).toBe(removed);
   });
 
+  it("updates object appearance and clamps stroke width", () => {
+    const document = createDocument();
+    document.layers[0].paths.push({
+      id: "path-1", d: "M 0 0 L 10 10", stroke: "#222", strokeWidth: 2, fill: "none"
+    });
+
+    const styled = updatePath(document, "layer-1", "path-1", {
+      stroke: "#ff0000", fill: "#00ff00", strokeWidth: 200
+    });
+    expect(styled.layers[0].paths[0]).toMatchObject({
+      stroke: "#ff0000", fill: "#00ff00", strokeWidth: 128
+    });
+    expect(updatePath(styled, "layer-1", "path-1", { strokeWidth: 0 }).layers[0].paths[0].strokeWidth).toBe(0.1);
+    expect(updatePath(styled, "layer-1", "path-1", { strokeWidth: Number.NaN })
+      .layers[0].paths[0].strokeWidth).toBe(128);
+  });
+
   it("does not permit object edits on locked layers", () => {
     const document = createDocument();
     document.layers[0].locked = true;
@@ -94,12 +111,17 @@ describe("InkVector document foundation", () => {
     expect(translatePath(document, "layer-1", "path-1", 2, 2)).toBe(document);
     expect(removePath(document, "layer-1", "path-1")).toBe(document);
     expect(duplicatePath(document, "layer-1", "path-1", "path-2")).toBe(document);
+    expect(updatePath(document, "layer-1", "path-1", { stroke: "#f00" })).toBe(document);
   });
 
-  it("converts pointer samples to deterministic SVG path data", () => {
+  it("converts pointer samples to smooth quadratic SVG path data", () => {
+    expect(pathDataFromPoints([])).toBe("");
+    expect(pathDataFromPoints([{ x: 1, y: 2 }])).toBe("M 1.00 2.00");
     expect(pathDataFromPoints([{ x: 1, y: 2 }, { x: 3.14159, y: 4 }]))
       .toBe("M 1.00 2.00 L 3.14 4.00");
-    expect(pathDataFromPoints([])).toBe("");
+    expect(pathDataFromPoints([
+      { x: 0, y: 0 }, { x: 10, y: 10 }, { x: 20, y: 10 }
+    ])).toBe("M 0.00 0.00 Q 10.00 10.00 15.00 10.00 L 20.00 10.00");
   });
 
   it("serializes visible layer paths as SVG and omits hidden layers", () => {

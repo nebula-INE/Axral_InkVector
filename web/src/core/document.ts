@@ -70,11 +70,22 @@ export function updatePath(
   updates: PathUpdates
 ): VectorDocument {
   const layer = document.layers.find((item) => item.id === layerId);
-  if (!layer || layer.locked || !layer.paths.some((path) => path.id === pathId)) return document;
+  const path = layer?.paths.find((item) => item.id === pathId);
+  if (!layer || layer.locked || !path) return document;
+
+  const safeUpdates: PathUpdates = { ...updates };
+  if (updates.strokeWidth !== undefined) {
+    if (!Number.isFinite(updates.strokeWidth)) {
+      delete safeUpdates.strokeWidth;
+    } else {
+      safeUpdates.strokeWidth = Math.max(0.1, Math.min(128, updates.strokeWidth));
+    }
+  }
+
   return {
     ...document,
     layers: document.layers.map((item) => item.id === layerId
-      ? { ...item, paths: item.paths.map((path) => path.id === pathId ? { ...path, ...updates } : path) }
+      ? { ...item, paths: item.paths.map((current) => current.id === pathId ? { ...current, ...safeUpdates } : current) }
       : item)
   };
 }
@@ -152,9 +163,23 @@ export function moveLayer(
 
 export function pathDataFromPoints(points: ReadonlyArray<{ x: number; y: number }>): string {
   if (points.length === 0) return "";
-  return points.map((point, index) =>
-    `${index === 0 ? "M" : "L"} ${point.x.toFixed(2)} ${point.y.toFixed(2)}`
-  ).join(" ");
+
+  const format = (value: number) => value.toFixed(2);
+  const first = points[0];
+  let data = `M ${format(first.x)} ${format(first.y)}`;
+  if (points.length === 1) return data;
+
+  for (let index = 1; index < points.length - 1; index += 1) {
+    const current = points[index];
+    const next = points[index + 1];
+    const midpointX = (current.x + next.x) / 2;
+    const midpointY = (current.y + next.y) / 2;
+    data += ` Q ${format(current.x)} ${format(current.y)} ${format(midpointX)} ${format(midpointY)}`;
+  }
+
+  const last = points[points.length - 1];
+  data += ` L ${format(last.x)} ${format(last.y)}`;
+  return data;
 }
 
 export function serializeSvg(document: VectorDocument): string {
