@@ -187,6 +187,14 @@ export default function App() {
   }
 
   function onPointerUp() {
+    if (drawing.current && drawingKind.current !== "pen" && activePathRef.current && gestureStart.current) {
+      const pathId = activePathRef.current;
+      const originalDocument = gestureStart.current;
+      setHistory((current) => {
+        const path = current.present.layers.flatMap((layer) => layer.paths).find((item) => item.id === pathId);
+        return path && path.d.length === 0 ? { ...current, present: originalDocument } : current;
+      });
+    }
     if (drawing.current || dragging.current) finishGesture();
     drawing.current = false;
     dragging.current = null;
