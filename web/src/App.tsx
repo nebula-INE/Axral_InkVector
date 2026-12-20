@@ -23,7 +23,6 @@ export default function App() {
   const samples = useRef<Array<{ x: number; y: number }>>([]);
   const drawing = useRef(false);
   const activeLayer = document.layers.find((layer) => layer.id === activeLayerId) ?? document.layers[0];
-  const activeLayerIndex = document.layers.findIndex((layer) => layer.id === activeLayer.id);
 
   function pointFromEvent(event: PointerEvent<SVGSVGElement>) {
     const bounds = event.currentTarget.getBoundingClientRect();
