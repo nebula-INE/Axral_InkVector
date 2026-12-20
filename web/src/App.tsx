@@ -26,6 +26,10 @@ type DragState = {
   bounds: SelectionBounds;
 };
 
+function isHexColor(value: string): boolean {
+  return /^#[0-9a-f]{6}$/i.test(value);
+}
+
 export default function App() {
   const [document, setDocument] = useState<VectorDocument>(() => createDocument());
   const [activeLayerId, setActiveLayerId] = useState("layer-1");
@@ -42,6 +46,13 @@ export default function App() {
   const activeLayer = document.layers.find((layer) => layer.id === activeLayerId) ?? document.layers[0];
   const selectedLayer = document.layers.find((layer) => layer.id === selectedLayerId);
   const selectedPath = selectedLayer?.paths.find((path) => path.id === selectedPathId);
+  const selectedStrokeColor = selectedPath && isHexColor(selectedPath.stroke) ? selectedPath.stroke : "#20242d";
+  const selectedFillColor = selectedPath && isHexColor(selectedPath.fill) ? selectedPath.fill : "#ffffff";
+
+  function changeSelectedPath(updates: Parameters<typeof updatePath>[3]) {
+    if (!selectedPathId || !selectedLayerId || !selectedLayer || selectedLayer.locked) return;
+    setDocument((current) => updatePath(current, selectedLayerId, selectedPathId, updates));
+  }
 
   function pointFromEvent(event: PointerEvent<SVGSVGElement>) {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -106,7 +117,13 @@ export default function App() {
 
   function onPointerMove(event: PointerEvent<SVGSVGElement>) {
     if (drawing.current && activePath) {
-      samples.current = [...samples.current, pointFromEvent(event)];
+      const nextPoint = pointFromEvent(event);
+      const previousPoint = samples.current[samples.current.length - 1];
+      const distance = previousPoint
+        ? Math.hypot(nextPoint.x - previousPoint.x, nextPoint.y - previousPoint.y)
+        : Number.POSITIVE_INFINITY;
+      if (distance < 0.65) return;
+      samples.current = [...samples.current, nextPoint];
       const d = pathDataFromPoints(samples.current);
       setDocument((current) => ({
         ...current,
@@ -285,7 +302,7 @@ export default function App() {
           <label className="color-control" title="線の色"><input type="color" value={stroke} onChange={(event) => setStroke(event.target.value)} /></label>
         </aside>
         <section className="canvas-area">
-          <div className="canvas-toolbar"><span>キャンバス</span><span>{document.width} × {document.height} px</span><span className="mode-label">{tool === "pen" ? "ペンで描画できます" : tool === "select" ? "クリックで選択・ドラッグで移動" : "手のひらツール（準備中）"}</span></div>
+          <div className="canvas-toolbar"><span>キャンバス</span><span>{document.width} × {document.height} px</span><span className="mode-label">{tool === "pen" ? "ペンで描画できます（曲線補間）" : tool === "select" ? "クリックで選択・ドラッグで移動" : "手のひらツール（準備中）"}</span></div>
           <div className="canvas-stage">
             <svg className="artboard" viewBox={`0 0 ${document.width} ${document.height}`}
               onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
@@ -370,9 +387,28 @@ export default function App() {
                     setSelectionBounds(null);
                   }}>削除</button>
               </div>
+              <div className="object-properties">
+                <label className="property-label" htmlFor="selected-stroke-color"><span>線の色</span><input id="selected-stroke-color" className="property-color" type="color"
+                  value={selectedStrokeColor} disabled={selectedLayer?.locked ?? true}
+                  onChange={(event) => changeSelectedPath({ stroke: event.target.value })} /></label>
+                <label className="property-label" htmlFor="selected-stroke-width"><span>線幅</span><strong>{selectedPath.strokeWidth}px</strong></label>
+                <input id="selected-stroke-width" className="width-slider" type="range" min="0.1" max="128" step="0.1"
+                  value={Math.max(0.1, Math.min(128, selectedPath.strokeWidth))}
+                  disabled={selectedLayer?.locked ?? true}
+                  onChange={(event) => changeSelectedPath({ strokeWidth: Number(event.target.value) })} />
+                <label className="property-label fill-toggle-label" htmlFor="selected-fill-enabled">
+                  <span>塗りつぶし</span>
+                  <input id="selected-fill-enabled" type="checkbox" checked={selectedPath.fill !== "none"}
+                    disabled={selectedLayer?.locked ?? true}
+                    onChange={(event) => changeSelectedPath({ fill: event.target.checked ? selectedFillColor : "none" })} />
+                </label>
+                <label className="property-label" htmlFor="selected-fill-color"><span>塗りの色</span><input id="selected-fill-color" className="property-color" type="color"
+                  value={selectedFillColor} disabled={(selectedLayer?.locked ?? true) || selectedPath.fill === "none"}
+                  onChange={(event) => changeSelectedPath({ fill: event.target.value })} /></label>
+              </div>
             </>
           ) : (
-            <p className="inspector-note">選択ツールでキャンバス上のパスをクリックすると編集できます。</p>
+            <p className="inspector-note">選択ツールでキャンバス上のパスをクリックすると、色や線幅を編集できます。</p>
           )}
           <div className="panel-heading properties-heading">レイヤー設定</div>
           <label className="property-label"><span>不透明度</span><strong>{Math.round(activeLayer.opacity * 100)}%</strong></label>
@@ -381,7 +417,7 @@ export default function App() {
           <div className="panel-heading properties-heading">ブラシ設定</div>
           <label className="property-label"><span>線幅</span><strong>{strokeWidth}px</strong></label>
           <input className="width-slider" type="range" min="1" max="32" value={strokeWidth} onChange={(event) => setStrokeWidth(Number(event.target.value))} />
-          <p className="inspector-note">Deleteで削除、Ctrl / ⌘ + Dで複製、矢印キーで1px移動（Shift併用で10px）できます。ロック中のレイヤーは編集できません。</p>
+          <p className="inspector-note">描画時は曲線補間と微小なポインター移動の間引きを使用します。Deleteで削除、Ctrl / ⌘ + Dで複製、矢印キーで1px移動（Shift併用で10px）できます。</p>
         </aside>
       </div>
     </main>
