@@ -6,3 +6,10 @@
 .object-action-button.danger{border-color:#75464d;background:#3d2c33;color:#ffc5c9}
 .object-action-button:disabled{opacity:.35;cursor:not-allowed}
 .artboard path[data-path-id]{cursor:default}
+
+.property-color{width:34px;height:25px;padding:2px;border:1px solid #505563;border-radius:6px;background:#292c35;cursor:pointer}
+.property-color:disabled{opacity:.35;cursor:not-allowed}
+.object-properties{display:grid;gap:7px;margin-top:14px;padding-top:10px;border-top:1px solid #363a44}
+.object-properties .property-label{margin-top:2px;align-items:center}
+.fill-toggle-label input{accent-color:#8b78ff;width:15px;height:15px}
+.object-properties .width-slider{margin-top:0}
