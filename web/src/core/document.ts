@@ -178,11 +178,7 @@ export function pathDataFromPoints(points: ReadonlyArray<{ x: number; y: number 
   }
 
   const last = points[points.length - 1];
-  if (points.length === 2) {
-    data += ` L ${format(last.x)} ${format(last.y)}`;
-  } else {
-    data += ` L ${format(last.x)} ${format(last.y)}`;
-  }
+  data += ` L ${format(last.x)} ${format(last.y)}`;
   return data;
 }
 
