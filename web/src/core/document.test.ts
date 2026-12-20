@@ -5,6 +5,7 @@ import {
   createLayer,
   moveLayer,
   pathDataFromPoints,
+  pathDataForShape,
   removeLayer,
   removePath,
   duplicatePath,
@@ -122,6 +123,20 @@ describe("InkVector document foundation", () => {
     expect(pathDataFromPoints([
       { x: 0, y: 0 }, { x: 10, y: 10 }, { x: 20, y: 10 }
     ])).toBe("M 0.00 0.00 Q 10.00 10.00 15.00 10.00 L 20.00 10.00");
+  });
+
+
+  it("creates rectangle, ellipse, and line SVG path data from drag bounds", () => {
+    const start = { x: 20, y: 30 };
+    const end = { x: 80, y: 90 };
+    expect(pathDataForShape("rectangle", start, end))
+      .toBe("M 20.00 30.00 H 80.00 V 90.00 H 20.00 Z");
+    expect(pathDataForShape("ellipse", start, end))
+      .toBe("M 20.00 60.00 A 30.00 30.00 0 1 0 80.00 60.00 A 30.00 30.00 0 1 0 20.00 60.00 Z");
+    expect(pathDataForShape("line", start, end)).toBe("M 20.00 30.00 L 80.00 90.00");
+    expect(pathDataForShape("rectangle", start, { x: 20, y: 90 })).toBe("");
+    expect(pathDataForShape("ellipse", start, start)).toBe("");
+    expect(pathDataForShape("line", start, start)).toBe("");
   });
 
   it("serializes visible layer paths as SVG and omits hidden layers", () => {

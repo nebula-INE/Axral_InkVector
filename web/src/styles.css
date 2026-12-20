@@ -13,3 +13,6 @@
 .object-properties .property-label{margin-top:2px;align-items:center}
 .fill-toggle-label input{accent-color:#8b78ff;width:15px;height:15px}
 .object-properties .width-slider{margin-top:0}
+
+.history-button{min-width:36px;padding:7px 9px;font-size:17px;line-height:1}
+.history-button:disabled{opacity:.35;cursor:not-allowed}
