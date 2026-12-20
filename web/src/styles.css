@@ -16,3 +16,11 @@
 
 .history-button{min-width:36px;padding:7px 9px;font-size:17px;line-height:1}
 .history-button:disabled{opacity:.35;cursor:not-allowed}
+
+.canvas-stage{overflow:hidden}
+.artboard{transform-origin:top left;will-change:transform}
+.zoom-controls{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.zoom-controls button{min-width:26px;height:25px;padding:2px 7px;border:1px solid #484d59;border-radius:5px;background:#292c35;color:#e8eaf0;font-size:12px;cursor:pointer}
+.zoom-controls button:hover{background:#3b365c;border-color:#7769c9}
+.zoom-controls span{min-width:42px;text-align:center;color:#d4d7e0;font-variant-numeric:tabular-nums}
+.zoom-controls .zoom-reset{padding:2px 9px;font-size:10px}
