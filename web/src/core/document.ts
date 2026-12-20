@@ -22,13 +22,63 @@ export interface VectorDocument {
   layers: VectorLayer[];
 }
 
+export type LayerMoveDirection = "up" | "down";
+export type LayerUpdates = Partial<Pick<VectorLayer, "name" | "visible" | "locked" | "opacity">>;
+
+export function createLayer(id: string, name: string): VectorLayer {
+  return { id, name, visible: true, locked: false, opacity: 1, paths: [] };
+}
+
 export function createDocument(width = 1200, height = 800): VectorDocument {
   return {
     version: 1,
     width,
     height,
-    layers: [{ id: "layer-1", name: "レイヤー 1", visible: true, locked: false, opacity: 1, paths: [] }]
+    layers: [createLayer("layer-1", "レイヤー 1")]
   };
+}
+
+export function addLayer(document: VectorDocument, layer: VectorLayer): VectorDocument {
+  if (document.layers.some((item) => item.id === layer.id)) return document;
+  return { ...document, layers: [...document.layers, layer] };
+}
+
+export function updateLayer(
+  document: VectorDocument,
+  layerId: string,
+  updates: LayerUpdates
+): VectorDocument {
+  if (!document.layers.some((layer) => layer.id === layerId)) return document;
+  const safeUpdates = updates.opacity === undefined
+    ? updates
+    : { ...updates, opacity: Math.max(0, Math.min(1, updates.opacity)) };
+  return {
+    ...document,
+    layers: document.layers.map((layer) =>
+      layer.id === layerId ? { ...layer, ...safeUpdates } : layer
+    )
+  };
+}
+
+export function removeLayer(document: VectorDocument, layerId: string): VectorDocument {
+  if (document.layers.length <= 1 || !document.layers.some((layer) => layer.id === layerId)) {
+    return document;
+  }
+  return { ...document, layers: document.layers.filter((layer) => layer.id !== layerId) };
+}
+
+export function moveLayer(
+  document: VectorDocument,
+  layerId: string,
+  direction: LayerMoveDirection
+): VectorDocument {
+  const index = document.layers.findIndex((layer) => layer.id === layerId);
+  const targetIndex = index + (direction === "up" ? 1 : -1);
+  if (index < 0 || targetIndex < 0 || targetIndex >= document.layers.length) return document;
+
+  const layers = [...document.layers];
+  [layers[index], layers[targetIndex]] = [layers[targetIndex], layers[index]];
+  return { ...document, layers };
 }
 
 export function pathDataFromPoints(points: ReadonlyArray<{ x: number; y: number }>): string {

@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { createDocument, pathDataFromPoints, serializeSvg } from "./document";
+import {
+  addLayer,
+  createDocument,
+  createLayer,
+  moveLayer,
+  pathDataFromPoints,
+  removeLayer,
+  serializeSvg,
+  updateLayer
+} from "./document";
 
 describe("InkVector document foundation", () => {
   it("creates a valid empty document with one editable layer", () => {
@@ -8,6 +17,42 @@ describe("InkVector document foundation", () => {
     expect(document.width).toBe(640);
     expect(document.layers).toHaveLength(1);
     expect(document.layers[0].visible).toBe(true);
+  });
+
+  it("adds layers and rejects duplicate ids", () => {
+    const document = createDocument();
+    const layer = createLayer("layer-2", "背景");
+    const updated = addLayer(document, layer);
+    expect(updated.layers.map((item) => item.name)).toEqual(["レイヤー 1", "背景"]);
+    expect(addLayer(updated, layer)).toBe(updated);
+  });
+
+  it("updates layer properties and clamps opacity", () => {
+    const document = addLayer(createDocument(), createLayer("layer-2", "線画"));
+    const updated = updateLayer(document, "layer-2", {
+      name: "主線",
+      visible: false,
+      locked: true,
+      opacity: 1.5
+    });
+    expect(updated.layers[1]).toMatchObject({
+      name: "主線", visible: false, locked: true, opacity: 1
+    });
+    expect(updateLayer(updated, "missing", { visible: true })).toBe(updated);
+  });
+
+  it("moves layers without changing their identities", () => {
+    const document = addLayer(createDocument(), createLayer("layer-2", "上のレイヤー"));
+    const moved = moveLayer(document, "layer-1", "up");
+    expect(moved.layers.map((layer) => layer.id)).toEqual(["layer-2", "layer-1"]);
+    expect(moveLayer(moved, "layer-1", "up")).toBe(moved);
+    expect(moveLayer(moved, "missing", "down")).toBe(moved);
+  });
+
+  it("removes a layer but never leaves a document without layers", () => {
+    const document = addLayer(createDocument(), createLayer("layer-2", "削除対象"));
+    expect(removeLayer(document, "layer-2").layers).toHaveLength(1);
+    expect(removeLayer(createDocument(), "layer-1").layers).toHaveLength(1);
   });
 
   it("converts pointer samples to deterministic SVG path data", () => {
