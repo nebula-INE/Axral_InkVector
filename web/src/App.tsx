@@ -164,7 +164,7 @@ export default function App() {
       const width = Number.parseFloat(root.getAttribute("width") ?? "") || document.width;
       const height = Number.parseFloat(root.getAttribute("height") ?? "") || document.height;
       const paths = Array.from(root.querySelectorAll("path")).map((element) => {
-        const translation = (element.getAttribute("transform") ?? "").match(/translate\\(\\s*(-?[\\d.]+)(?:[,\\s]+(-?[\\d.]+))?\\s*\\)/);
+        const translation = (element.getAttribute("transform") ?? "").match(/translate\(\s*(-?[\d.]+)(?:[,\s]+(-?[\d.]+))?\s*\)/);
         return {
           id: crypto.randomUUID(),
           d: element.getAttribute("d") ?? "",
@@ -191,6 +191,9 @@ export default function App() {
     const layer = createLayer(crypto.randomUUID(), `レイヤー ${document.layers.length + 1}`);
     setDocument((current) => addLayer(current, layer));
     setActiveLayerId(layer.id);
+    setSelectedPathId(null);
+    setSelectedLayerId(null);
+    setSelectionBounds(null);
   }
 
   function deleteLayer(layerId: string) {
@@ -286,7 +289,7 @@ export default function App() {
           <div className="canvas-stage">
             <svg className="artboard" viewBox={`0 0 ${document.width} ${document.height}`}
               onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
-              onPointerCancel={onPointerUp} style={{ touchAction: "none", cursor: tool === "pen" ? "crosshair" : "default" }}>
+              onPointerCancel={onPointerUp} style={{ touchAction: "none", cursor: tool === "pen" ? "crosshair" : tool === "select" ? "move" : "default" }}>
               <rect width={document.width} height={document.height} fill="white" />
               {document.layers.filter((layer) => layer.visible).flatMap((layer) =>
                 layer.paths.map((path) => <path key={path.id} data-path-id={path.id} data-layer-id={layer.id}
