@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent, type WheelEvent } from "react";
 import {
   addLayer,
   createDocument,
@@ -22,6 +22,7 @@ import {
   redoDocumentHistory,
   undoDocumentHistory
 } from "./core/history";
+import { clampCanvasZoom, zoomViewportAt, type CanvasViewport } from "./core/viewport";
 
 type Tool = "pen" | "select" | "hand" | "rectangle" | "ellipse" | "line";
 type SelectionBounds = { x: number; y: number; width: number; height: number };
@@ -48,6 +49,8 @@ export default function App() {
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [selectionBounds, setSelectionBounds] = useState<SelectionBounds | null>(null);
+  const [viewport, setViewport] = useState<CanvasViewport>({ zoom: 1, panX: 0, panY: 0 });
+  const svgRef = useRef<SVGSVGElement>(null);
   const samples = useRef<Array<{ x: number; y: number }>>([]);
   const drawing = useRef(false);
   const activePathRef = useRef<string | null>(null);
@@ -55,6 +58,7 @@ export default function App() {
   const drawingKind = useRef<"pen" | "rectangle" | "ellipse" | "line" | null>(null);
   const gestureStart = useRef<VectorDocument | null>(null);
   const dragging = useRef<DragState | null>(null);
+  const panDrag = useRef<{ startX: number; startY: number; startPanX: number; startPanY: number } | null>(null);
   const activeLayer = document.layers.find((layer) => layer.id === activeLayerId) ?? document.layers[0];
   const selectedLayer = document.layers.find((layer) => layer.id === selectedLayerId);
   const selectedPath = selectedLayer?.paths.find((path) => path.id === selectedPathId);
@@ -81,14 +85,56 @@ export default function App() {
   }
 
   function pointFromEvent(event: PointerEvent<SVGSVGElement>) {
-    const bounds = event.currentTarget.getBoundingClientRect();
+    const matrix = event.currentTarget.getScreenCTM();
+    if (!matrix) return { x: 0, y: 0 };
+    const screenPoint = event.currentTarget.createSVGPoint();
+    screenPoint.x = event.clientX;
+    screenPoint.y = event.clientY;
+    const point = screenPoint.matrixTransform(matrix.inverse());
     return {
-      x: Math.max(0, Math.min(document.width, (event.clientX - bounds.left) * document.width / bounds.width)),
-      y: Math.max(0, Math.min(document.height, (event.clientY - bounds.top) * document.height / bounds.height))
+      x: Math.max(0, Math.min(document.width, point.x)),
+      y: Math.max(0, Math.min(document.height, point.y))
     };
   }
 
+  function zoomBy(factor: number) {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const bounds = svg.getBoundingClientRect();
+    const anchor = { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+    setViewport((current) => zoomViewportAt(
+      current, clampCanvasZoom(current.zoom * factor, current.zoom), anchor,
+      { x: bounds.left, y: bounds.top }
+    ));
+  }
+
+  function resetViewport() {
+    setViewport({ zoom: 1, panX: 0, panY: 0 });
+  }
+
+  function onCanvasWheel(event: WheelEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const svg = svgRef.current;
+    if (!svg) return;
+    const bounds = svg.getBoundingClientRect();
+    const nextZoom = clampCanvasZoom(viewport.zoom * Math.exp(-event.deltaY * 0.0015), viewport.zoom);
+    setViewport((current) => zoomViewportAt(
+      current, nextZoom, { x: event.clientX, y: event.clientY },
+      { x: bounds.left, y: bounds.top }
+    ));
+  }
+
   function onPointerDown(event: PointerEvent<SVGSVGElement>) {
+    if (tool === "hand") {
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      panDrag.current = {
+        startX: event.clientX, startY: event.clientY,
+        startPanX: viewport.panX, startPanY: viewport.panY
+      };
+      return;
+    }
+
     if (tool === "select") {
       const target = event.target as SVGElement;
       const pathElement = target.closest("path[data-path-id]") as SVGPathElement | null;
@@ -148,6 +194,16 @@ export default function App() {
   }
 
   function onPointerMove(event: PointerEvent<SVGSVGElement>) {
+    const pan = panDrag.current;
+    if (pan && tool === "hand") {
+      setViewport((current) => ({
+        ...current,
+        panX: pan.startPanX + event.clientX - pan.startX,
+        panY: pan.startPanY + event.clientY - pan.startY
+      }));
+      return;
+    }
+
     const pathId = activePathRef.current;
     if (drawing.current && pathId && drawingKind.current) {
       const nextPoint = pointFromEvent(event);
@@ -187,6 +243,7 @@ export default function App() {
   }
 
   function onPointerUp() {
+    panDrag.current = null;
     if (drawing.current && drawingKind.current !== "pen" && activePathRef.current && gestureStart.current) {
       const pathId = activePathRef.current;
       const originalDocument = gestureStart.current;
@@ -364,11 +421,26 @@ export default function App() {
           <label className="color-control" title="線の色"><input type="color" value={stroke} onChange={(event) => setStroke(event.target.value)} /></label>
         </aside>
         <section className="canvas-area">
-          <div className="canvas-toolbar"><span>キャンバス</span><span>{document.width} × {document.height} px</span><span className="mode-label">{tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "クリックで選択・ドラッグで移動" : "手のひらツール（準備中）"}</span></div>
-          <div className="canvas-stage">
-            <svg className="artboard" viewBox={`0 0 ${document.width} ${document.height}`}
+          <div className="canvas-toolbar">
+            <span>キャンバス</span>
+            <span>{document.width} × {document.height} px</span>
+            <div className="zoom-controls" aria-label="ズーム操作">
+              <button type="button" onClick={() => zoomBy(1 / 1.25)} aria-label="縮小" title="縮小">−</button>
+              <span aria-live="polite">{Math.round(viewport.zoom * 100)}%</span>
+              <button type="button" onClick={() => zoomBy(1.25)} aria-label="拡大" title="拡大">＋</button>
+              <button type="button" className="zoom-reset" onClick={resetViewport} title="表示をリセット">全体表示</button>
+            </div>
+            <span className="mode-label">{tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "クリックで選択・ドラッグで移動" : "ドラッグでキャンバスを移動"}</span>
+          </div>
+          <div className="canvas-stage" onWheel={onCanvasWheel}>
+            <svg ref={svgRef} className="artboard" viewBox={`0 0 ${document.width} ${document.height}`}
               onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
-              onPointerCancel={onPointerUp} style={{ touchAction: "none", cursor: tool === "select" ? "move" : tool === "hand" ? "grab" : "crosshair" }}>
+              onPointerCancel={onPointerUp} style={{
+                touchAction: "none",
+                cursor: tool === "select" ? "move" : tool === "hand" ? "grab" : "crosshair",
+                transform: `translate(${viewport.panX}px, ${viewport.panY}px) scale(${viewport.zoom})`,
+                transformOrigin: "top left"
+              }}>
               <rect width={document.width} height={document.height} fill="white" />
               {document.layers.filter((layer) => layer.visible).flatMap((layer) =>
                 layer.paths.map((path) => <path key={path.id} data-path-id={path.id} data-layer-id={layer.id}
