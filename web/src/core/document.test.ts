@@ -98,8 +98,6 @@ describe("InkVector document foundation", () => {
       stroke: "#ff0000", fill: "#00ff00", strokeWidth: 128
     });
     expect(updatePath(styled, "layer-1", "path-1", { strokeWidth: 0 }).layers[0].paths[0].strokeWidth).toBe(0.1);
-    expect(updatePath(styled, "layer-1", "path-1", { strokeWidth: Number.NaN }))
-      .toBeDefined();
     expect(updatePath(styled, "layer-1", "path-1", { strokeWidth: Number.NaN })
       .layers[0].paths[0].strokeWidth).toBe(128);
   });
