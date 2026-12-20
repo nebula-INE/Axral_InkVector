@@ -4,6 +4,8 @@ export interface VectorPath {
   stroke: string;
   strokeWidth: number;
   fill: string;
+  offsetX?: number;
+  offsetY?: number;
 }
 
 export interface VectorLayer {
@@ -24,6 +26,7 @@ export interface VectorDocument {
 
 export type LayerMoveDirection = "up" | "down";
 export type LayerUpdates = Partial<Pick<VectorLayer, "name" | "visible" | "locked" | "opacity">>;
+export type PathUpdates = Partial<Pick<VectorPath, "d" | "stroke" | "strokeWidth" | "fill" | "offsetX" | "offsetY">>;
 
 export function createLayer(id: string, name: string): VectorLayer {
   return { id, name, visible: true, locked: false, opacity: 1, paths: [] };
@@ -60,6 +63,72 @@ export function updateLayer(
   };
 }
 
+export function updatePath(
+  document: VectorDocument,
+  layerId: string,
+  pathId: string,
+  updates: PathUpdates
+): VectorDocument {
+  const layer = document.layers.find((item) => item.id === layerId);
+  if (!layer || layer.locked || !layer.paths.some((path) => path.id === pathId)) return document;
+  return {
+    ...document,
+    layers: document.layers.map((item) => item.id === layerId
+      ? { ...item, paths: item.paths.map((path) => path.id === pathId ? { ...path, ...updates } : path) }
+      : item)
+  };
+}
+
+export function translatePath(
+  document: VectorDocument,
+  layerId: string,
+  pathId: string,
+  deltaX: number,
+  deltaY: number
+): VectorDocument {
+  if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return document;
+  const path = document.layers.find((layer) => layer.id === layerId)?.paths.find((item) => item.id === pathId);
+  if (!path) return document;
+  return updatePath(document, layerId, pathId, {
+    offsetX: (path.offsetX ?? 0) + deltaX,
+    offsetY: (path.offsetY ?? 0) + deltaY
+  });
+}
+
+export function removePath(document: VectorDocument, layerId: string, pathId: string): VectorDocument {
+  const layer = document.layers.find((item) => item.id === layerId);
+  if (!layer || layer.locked || !layer.paths.some((path) => path.id === pathId)) return document;
+  return {
+    ...document,
+    layers: document.layers.map((item) => item.id === layerId
+      ? { ...item, paths: item.paths.filter((path) => path.id !== pathId) }
+      : item)
+  };
+}
+
+export function duplicatePath(
+  document: VectorDocument,
+  layerId: string,
+  pathId: string,
+  newPathId: string
+): VectorDocument {
+  const layer = document.layers.find((item) => item.id === layerId);
+  const source = layer?.paths.find((path) => path.id === pathId);
+  if (!layer || layer.locked || !source || layer.paths.some((path) => path.id === newPathId)) return document;
+  const copy: VectorPath = {
+    ...source,
+    id: newPathId,
+    offsetX: (source.offsetX ?? 0) + 12,
+    offsetY: (source.offsetY ?? 0) + 12
+  };
+  return {
+    ...document,
+    layers: document.layers.map((item) => item.id === layerId
+      ? { ...item, paths: [...item.paths, copy] }
+      : item)
+  };
+}
+
 export function removeLayer(document: VectorDocument, layerId: string): VectorDocument {
   if (document.layers.length <= 1 || !document.layers.some((layer) => layer.id === layerId)) {
     return document;
@@ -92,7 +161,7 @@ export function serializeSvg(document: VectorDocument): string {
   const paths = document.layers
     .filter((layer) => layer.visible)
     .flatMap((layer) => layer.paths.map((path) =>
-      `<path d="${escapeAttribute(path.d)}" stroke="${escapeAttribute(path.stroke)}" stroke-width="${path.strokeWidth}" fill="${escapeAttribute(path.fill)}" opacity="${layer.opacity}"/>`
+      `<path d="${escapeAttribute(path.d)}" stroke="${escapeAttribute(path.stroke)}" stroke-width="${path.strokeWidth}" fill="${escapeAttribute(path.fill)}" opacity="${layer.opacity}"${(path.offsetX ?? 0) !== 0 || (path.offsetY ?? 0) !== 0 ? ` transform="translate(${path.offsetX ?? 0} ${path.offsetY ?? 0})"` : ""}/>`
     )).join("\n  ");
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',

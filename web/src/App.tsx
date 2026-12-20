@@ -1,17 +1,30 @@
-import { useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import {
   addLayer,
   createDocument,
   createLayer,
+  duplicatePath,
   moveLayer,
   pathDataFromPoints,
   removeLayer,
+  removePath,
   serializeSvg,
+  translatePath,
   updateLayer,
+  updatePath,
   type VectorDocument
 } from "./core/document";
 
 type Tool = "pen" | "select" | "hand";
+type SelectionBounds = { x: number; y: number; width: number; height: number };
+type DragState = {
+  layerId: string;
+  pathId: string;
+  startPoint: { x: number; y: number };
+  startOffsetX: number;
+  startOffsetY: number;
+  bounds: SelectionBounds;
+};
 
 export default function App() {
   const [document, setDocument] = useState<VectorDocument>(() => createDocument());
@@ -20,9 +33,15 @@ export default function App() {
   const [stroke, setStroke] = useState("#20242d");
   const [strokeWidth, setStrokeWidth] = useState(4);
   const [activePath, setActivePath] = useState<string | null>(null);
+  const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [selectionBounds, setSelectionBounds] = useState<SelectionBounds | null>(null);
   const samples = useRef<Array<{ x: number; y: number }>>([]);
   const drawing = useRef(false);
+  const dragging = useRef<DragState | null>(null);
   const activeLayer = document.layers.find((layer) => layer.id === activeLayerId) ?? document.layers[0];
+  const selectedLayer = document.layers.find((layer) => layer.id === selectedLayerId);
+  const selectedPath = selectedLayer?.paths.find((path) => path.id === selectedPathId);
 
   function pointFromEvent(event: PointerEvent<SVGSVGElement>) {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -33,7 +52,44 @@ export default function App() {
   }
 
   function onPointerDown(event: PointerEvent<SVGSVGElement>) {
+    if (tool === "select") {
+      const target = event.target as SVGElement;
+      const pathElement = target.closest("path[data-path-id]") as SVGPathElement | null;
+      const pathId = pathElement?.dataset.pathId;
+      const layerId = pathElement?.dataset.layerId;
+      const layer = document.layers.find((item) => item.id === layerId);
+      const path = layer?.paths.find((item) => item.id === pathId);
+      if (!pathElement || !path || !layer || !pathId || !layerId) {
+        dragging.current = null;
+        setSelectedPathId(null);
+        setSelectedLayerId(null);
+        setSelectionBounds(null);
+        return;
+      }
+
+      const box = pathElement.getBBox();
+      const offsetX = path.offsetX ?? 0;
+      const offsetY = path.offsetY ?? 0;
+      const bounds = { x: box.x + offsetX, y: box.y + offsetY, width: box.width, height: box.height };
+      setSelectedPathId(pathId);
+      setSelectedLayerId(layerId);
+      setActiveLayerId(layerId);
+      setSelectionBounds(bounds);
+      dragging.current = null;
+      if (!layer.locked) {
+        event.currentTarget.setPointerCapture(event.pointerId);
+        dragging.current = {
+          layerId, pathId, startPoint: pointFromEvent(event),
+          startOffsetX: offsetX, startOffsetY: offsetY, bounds
+        };
+      }
+      return;
+    }
+
     if (tool !== "pen" || activeLayer.locked || !activeLayer.visible) return;
+    setSelectedPathId(null);
+    setSelectedLayerId(null);
+    setSelectionBounds(null);
     event.currentTarget.setPointerCapture(event.pointerId);
     drawing.current = true;
     samples.current = [pointFromEvent(event)];
@@ -49,19 +105,37 @@ export default function App() {
   }
 
   function onPointerMove(event: PointerEvent<SVGSVGElement>) {
-    if (!drawing.current || !activePath) return;
-    samples.current = [...samples.current, pointFromEvent(event)];
-    const d = pathDataFromPoints(samples.current);
-    setDocument((current) => ({
-      ...current,
-      layers: current.layers.map((layer) => layer.id === activeLayer.id ? {
-        ...layer, paths: layer.paths.map((path) => path.id === activePath ? { ...path, d } : path)
-      } : layer)
+    if (drawing.current && activePath) {
+      samples.current = [...samples.current, pointFromEvent(event)];
+      const d = pathDataFromPoints(samples.current);
+      setDocument((current) => ({
+        ...current,
+        layers: current.layers.map((layer) => layer.id === activeLayer.id ? {
+          ...layer, paths: layer.paths.map((path) => path.id === activePath ? { ...path, d } : path)
+        } : layer)
+      }));
+      return;
+    }
+
+    const drag = dragging.current;
+    if (!drag || tool !== "select") return;
+    const point = pointFromEvent(event);
+    const deltaX = point.x - drag.startPoint.x;
+    const deltaY = point.y - drag.startPoint.y;
+    setDocument((current) => updatePath(current, drag.layerId, drag.pathId, {
+      offsetX: drag.startOffsetX + deltaX,
+      offsetY: drag.startOffsetY + deltaY
     }));
+    setSelectionBounds({
+      ...drag.bounds,
+      x: drag.bounds.x + deltaX,
+      y: drag.bounds.y + deltaY
+    });
   }
 
   function onPointerUp() {
     drawing.current = false;
+    dragging.current = null;
     samples.current = [];
     setActivePath(null);
   }
@@ -89,18 +163,26 @@ export default function App() {
       const root = parsed.documentElement;
       const width = Number.parseFloat(root.getAttribute("width") ?? "") || document.width;
       const height = Number.parseFloat(root.getAttribute("height") ?? "") || document.height;
-      const paths = Array.from(root.querySelectorAll("path")).map((element) => ({
-        id: crypto.randomUUID(),
-        d: element.getAttribute("d") ?? "",
-        stroke: element.getAttribute("stroke") ?? "#20242d",
-        strokeWidth: Number.parseFloat(element.getAttribute("stroke-width") ?? "2") || 2,
-        fill: element.getAttribute("fill") ?? "none"
-      })).filter((path) => path.d.length > 0);
+      const paths = Array.from(root.querySelectorAll("path")).map((element) => {
+        const translation = (element.getAttribute("transform") ?? "").match(/translate\(\s*(-?[\d.]+)(?:[,\s]+(-?[\d.]+))?\s*\)/);
+        return {
+          id: crypto.randomUUID(),
+          d: element.getAttribute("d") ?? "",
+          stroke: element.getAttribute("stroke") ?? "#20242d",
+          strokeWidth: Number.parseFloat(element.getAttribute("stroke-width") ?? "2") || 2,
+          fill: element.getAttribute("fill") ?? "none",
+          offsetX: translation ? Number(translation[1]) : 0,
+          offsetY: translation ? Number(translation[2] ?? 0) : 0
+        };
+      }).filter((path) => path.d.length > 0);
       setDocument({
         version: 1, width, height,
         layers: [{ id: "layer-imported", name: "インポート", visible: true, locked: false, opacity: 1, paths }]
       });
       setActiveLayerId("layer-imported");
+      setSelectedPathId(null);
+      setSelectedLayerId(null);
+      setSelectionBounds(null);
     };
     reader.readAsText(file);
   }
@@ -109,6 +191,9 @@ export default function App() {
     const layer = createLayer(crypto.randomUUID(), `レイヤー ${document.layers.length + 1}`);
     setDocument((current) => addLayer(current, layer));
     setActiveLayerId(layer.id);
+    setSelectedPathId(null);
+    setSelectedLayerId(null);
+    setSelectionBounds(null);
   }
 
   function deleteLayer(layerId: string) {
@@ -119,6 +204,11 @@ export default function App() {
     if (activeLayerId === layerId) {
       setActiveLayerId(next.layers[Math.min(removedIndex, next.layers.length - 1)].id);
     }
+    if (selectedLayerId === layerId) {
+      setSelectedPathId(null);
+      setSelectedLayerId(null);
+      setSelectionBounds(null);
+    }
   }
 
   function changeLayer(layerId: string, updates: Parameters<typeof updateLayer>[2]) {
@@ -128,6 +218,53 @@ export default function App() {
   function reorderLayer(layerId: string, direction: "up" | "down") {
     setDocument((current) => moveLayer(current, layerId, direction));
   }
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.target instanceof HTMLElement &&
+          event.target.matches("input, textarea, select, [contenteditable='true']")) return;
+      if (event.key === "Escape") {
+        dragging.current = null;
+        setSelectedPathId(null);
+        setSelectedLayerId(null);
+        setSelectionBounds(null);
+        return;
+      }
+      if (!selectedPathId || !selectedLayerId || !selectedPath || !selectedLayer || selectedLayer.locked) return;
+
+      if (event.key === "Delete" || event.key === "Backspace") {
+        event.preventDefault();
+        setDocument((current) => removePath(current, selectedLayerId, selectedPathId));
+        setSelectedPathId(null);
+        setSelectedLayerId(null);
+        setSelectionBounds(null);
+        return;
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") {
+        event.preventDefault();
+        const id = crypto.randomUUID();
+        setDocument((current) => duplicatePath(current, selectedLayerId, selectedPathId, id));
+        setSelectedPathId(id);
+        setSelectionBounds((bounds) => bounds ? { ...bounds, x: bounds.x + 12, y: bounds.y + 12 } : bounds);
+        return;
+      }
+
+      const step = event.shiftKey ? 10 : 1;
+      const delta = event.key === "ArrowLeft" ? [-step, 0]
+        : event.key === "ArrowRight" ? [step, 0]
+        : event.key === "ArrowUp" ? [0, -step]
+        : event.key === "ArrowDown" ? [0, step] : null;
+      if (delta) {
+        event.preventDefault();
+        setDocument((current) => translatePath(current, selectedLayerId, selectedPathId, delta[0], delta[1]));
+        setSelectionBounds((bounds) => bounds ? { ...bounds, x: bounds.x + delta[0], y: bounds.y + delta[1] } : bounds);
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [selectedPathId, selectedLayerId, selectedPath, selectedLayer]);
 
   return (
     <main className="app-shell">
@@ -148,16 +285,23 @@ export default function App() {
           <label className="color-control" title="線の色"><input type="color" value={stroke} onChange={(event) => setStroke(event.target.value)} /></label>
         </aside>
         <section className="canvas-area">
-          <div className="canvas-toolbar"><span>キャンバス</span><span>{document.width} × {document.height} px</span><span className="mode-label">{tool === "pen" ? "ペンで描画できます" : "準備中のツール"}</span></div>
+          <div className="canvas-toolbar"><span>キャンバス</span><span>{document.width} × {document.height} px</span><span className="mode-label">{tool === "pen" ? "ペンで描画できます" : tool === "select" ? "クリックで選択・ドラッグで移動" : "手のひらツール（準備中）"}</span></div>
           <div className="canvas-stage">
             <svg className="artboard" viewBox={`0 0 ${document.width} ${document.height}`}
               onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
-              onPointerCancel={onPointerUp} style={{ touchAction: "none", cursor: tool === "pen" ? "crosshair" : "default" }}>
+              onPointerCancel={onPointerUp} style={{ touchAction: "none", cursor: tool === "pen" ? "crosshair" : tool === "select" ? "move" : "default" }}>
               <rect width={document.width} height={document.height} fill="white" />
               {document.layers.filter((layer) => layer.visible).flatMap((layer) =>
-                layer.paths.map((path) => <path key={path.id} d={path.d} stroke={path.stroke}
-                  strokeWidth={path.strokeWidth} fill={path.fill} strokeLinecap="round" strokeLinejoin="round"
-                  opacity={layer.opacity} />)
+                layer.paths.map((path) => <path key={path.id} data-path-id={path.id} data-layer-id={layer.id}
+                  d={path.d} transform={(path.offsetX ?? 0) !== 0 || (path.offsetY ?? 0) !== 0
+                    ? `translate(${path.offsetX ?? 0} ${path.offsetY ?? 0})` : undefined}
+                  stroke={path.stroke} strokeWidth={path.strokeWidth} fill={path.fill}
+                  strokeLinecap="round" strokeLinejoin="round" opacity={layer.opacity}
+                  pointerEvents={tool === "select" ? "visiblePainted" : "none"} />)
+              )}
+              {selectionBounds && selectedPath && selectedLayer?.visible && (
+                <rect className="selection-outline" x={selectionBounds.x} y={selectionBounds.y}
+                  width={Math.max(selectionBounds.width, 1)} height={Math.max(selectionBounds.height, 1)} />
               )}
             </svg>
           </div>
@@ -179,7 +323,12 @@ export default function App() {
                       aria-label={layer.visible ? "レイヤーを非表示" : "レイヤーを表示"} title={layer.visible ? "非表示" : "表示"}>
                       {layer.visible ? "◉" : "○"}
                     </button>
-                    <button className="layer-name-button" onClick={() => setActiveLayerId(layer.id)} title="このレイヤーを選択">
+                    <button className="layer-name-button" onClick={() => {
+                      setActiveLayerId(layer.id);
+                      setSelectedPathId(null);
+                      setSelectedLayerId(null);
+                      setSelectionBounds(null);
+                    }} title="このレイヤーを選択">
                       <span className="layer-thumb">▱</span><span>{layer.name}</span><small>{layer.paths.length}</small>
                     </button>
                   </div>
@@ -199,6 +348,32 @@ export default function App() {
               );
             })}
           </div>
+          <div className="panel-heading properties-heading">オブジェクト</div>
+          {selectedPath ? (
+            <>
+              <p className="inspector-note">パスを選択中です。ドラッグまたは矢印キーで移動できます。</p>
+              <div className="object-actions">
+                <button className="object-action-button" disabled={selectedLayer?.locked ?? true}
+                  onClick={() => {
+                    if (!selectedLayerId || !selectedPathId) return;
+                    const id = crypto.randomUUID();
+                    setDocument((current) => duplicatePath(current, selectedLayerId, selectedPathId, id));
+                    setSelectedPathId(id);
+                    setSelectionBounds((bounds) => bounds ? { ...bounds, x: bounds.x + 12, y: bounds.y + 12 } : bounds);
+                  }}>複製</button>
+                <button className="object-action-button danger" disabled={selectedLayer?.locked ?? true}
+                  onClick={() => {
+                    if (!selectedLayerId || !selectedPathId) return;
+                    setDocument((current) => removePath(current, selectedLayerId, selectedPathId));
+                    setSelectedPathId(null);
+                    setSelectedLayerId(null);
+                    setSelectionBounds(null);
+                  }}>削除</button>
+              </div>
+            </>
+          ) : (
+            <p className="inspector-note">選択ツールでキャンバス上のパスをクリックすると編集できます。</p>
+          )}
           <div className="panel-heading properties-heading">レイヤー設定</div>
           <label className="property-label"><span>不透明度</span><strong>{Math.round(activeLayer.opacity * 100)}%</strong></label>
           <input className="width-slider" aria-label="レイヤーの不透明度" type="range" min="0" max="1" step="0.05"
@@ -206,7 +381,7 @@ export default function App() {
           <div className="panel-heading properties-heading">ブラシ設定</div>
           <label className="property-label"><span>線幅</span><strong>{strokeWidth}px</strong></label>
           <input className="width-slider" type="range" min="1" max="32" value={strokeWidth} onChange={(event) => setStrokeWidth(Number(event.target.value))} />
-          <p className="inspector-note">レイヤーの追加・選択・表示・ロック・順序変更に対応しました。選択したレイヤーに描画されます。</p>
+          <p className="inspector-note">Deleteで削除、Ctrl / ⌘ + Dで複製、矢印キーで1px移動（Shift併用で10px）できます。ロック中のレイヤーは編集できません。</p>
         </aside>
       </div>
     </main>
