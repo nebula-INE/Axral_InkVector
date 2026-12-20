@@ -182,6 +182,37 @@ export function pathDataFromPoints(points: ReadonlyArray<{ x: number; y: number 
   return data;
 }
 
+
+export type ShapeTool = "rectangle" | "ellipse" | "line";
+
+export function pathDataForShape(
+  shape: ShapeTool,
+  start: { x: number; y: number },
+  end: { x: number; y: number }
+): string {
+  if (![start.x, start.y, end.x, end.y].every(Number.isFinite)) return "";
+  const format = (value: number) => value.toFixed(2);
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  if (shape === "line") {
+    if (Math.hypot(dx, dy) < 0.01) return "";
+    return `M ${format(start.x)} ${format(start.y)} L ${format(end.x)} ${format(end.y)}`;
+  }
+  if (Math.abs(dx) < 0.01 || Math.abs(dy) < 0.01) return "";
+  const left = Math.min(start.x, end.x);
+  const right = Math.max(start.x, end.x);
+  const top = Math.min(start.y, end.y);
+  const bottom = Math.max(start.y, end.y);
+  if (shape === "rectangle") {
+    return `M ${format(left)} ${format(top)} H ${format(right)} V ${format(bottom)} H ${format(left)} Z`;
+  }
+  const centerX = (left + right) / 2;
+  const centerY = (top + bottom) / 2;
+  const radiusX = (right - left) / 2;
+  const radiusY = (bottom - top) / 2;
+  return `M ${format(centerX - radiusX)} ${format(centerY)} A ${format(radiusX)} ${format(radiusY)} 0 1 0 ${format(centerX + radiusX)} ${format(centerY)} A ${format(radiusX)} ${format(radiusY)} 0 1 0 ${format(centerX - radiusX)} ${format(centerY)} Z`;
+}
+
 export function serializeSvg(document: VectorDocument): string {
   const paths = document.layers
     .filter((layer) => layer.visible)
