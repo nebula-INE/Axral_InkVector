@@ -6,8 +6,12 @@ import {
   moveLayer,
   pathDataFromPoints,
   removeLayer,
+  removePath,
+  duplicatePath,
   serializeSvg,
-  updateLayer
+  translatePath,
+  updateLayer,
+  updatePath
 } from "./document";
 
 describe("InkVector document foundation", () => {
@@ -55,6 +59,43 @@ describe("InkVector document foundation", () => {
     expect(removeLayer(createDocument(), "layer-1").layers).toHaveLength(1);
   });
 
+  it("moves, duplicates, updates, and removes individual paths", () => {
+    const document = createDocument();
+    document.layers[0].paths.push({
+      id: "path-1", d: "M 0 0 L 10 10", stroke: "#222", strokeWidth: 2, fill: "none"
+    });
+
+    const moved = translatePath(document, "layer-1", "path-1", 5, -3);
+    expect(moved.layers[0].paths[0]).toMatchObject({ offsetX: 5, offsetY: -3 });
+    expect(translatePath(moved, "layer-1", "path-1", Number.NaN, 1)).toBe(moved);
+
+    const updated = updatePath(moved, "layer-1", "path-1", { stroke: "#ff0000" });
+    expect(updated.layers[0].paths[0].stroke).toBe("#ff0000");
+    expect(updatePath(updated, "missing", "path-1", { stroke: "#000" })).toBe(updated);
+
+    const duplicated = duplicatePath(updated, "layer-1", "path-1", "path-2");
+    expect(duplicated.layers[0].paths).toHaveLength(2);
+    expect(duplicated.layers[0].paths[1]).toMatchObject({
+      id: "path-2", offsetX: 17, offsetY: 9, d: "M 0 0 L 10 10"
+    });
+    expect(duplicatePath(duplicated, "layer-1", "path-1", "path-2")).toBe(duplicated);
+
+    const removed = removePath(duplicated, "layer-1", "path-1");
+    expect(removed.layers[0].paths.map((path) => path.id)).toEqual(["path-2"]);
+    expect(removePath(removed, "layer-1", "missing")).toBe(removed);
+  });
+
+  it("does not permit object edits on locked layers", () => {
+    const document = createDocument();
+    document.layers[0].locked = true;
+    document.layers[0].paths.push({
+      id: "path-1", d: "M 0 0", stroke: "#222", strokeWidth: 2, fill: "none"
+    });
+    expect(translatePath(document, "layer-1", "path-1", 2, 2)).toBe(document);
+    expect(removePath(document, "layer-1", "path-1")).toBe(document);
+    expect(duplicatePath(document, "layer-1", "path-1", "path-2")).toBe(document);
+  });
+
   it("converts pointer samples to deterministic SVG path data", () => {
     expect(pathDataFromPoints([{ x: 1, y: 2 }, { x: 3.14159, y: 4 }]))
       .toBe("M 1.00 2.00 L 3.14 4.00");
@@ -74,6 +115,15 @@ describe("InkVector document foundation", () => {
     expect(svg).toContain('width="100" height="80"');
     expect(svg).toContain('d="M 1 2 L 3 4"');
     expect(svg).not.toContain('d="M 0 0"');
+  });
+
+  it("preserves object translation when serializing SVG", () => {
+    const document = createDocument();
+    document.layers[0].paths.push({
+      id: "translated", d: "M 1 2", stroke: "#222", strokeWidth: 2, fill: "none",
+      offsetX: 12.5, offsetY: -4
+    });
+    expect(serializeSvg(document)).toContain('transform="translate(12.5 -4)"');
   });
 
   it("escapes SVG attribute values", () => {
