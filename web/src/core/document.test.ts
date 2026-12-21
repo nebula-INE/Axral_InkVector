@@ -170,4 +170,60 @@ describe("InkVector document foundation", () => {
     });
     expect(serializeSvg(document)).toContain("&quot; onload=&quot;");
   });
+
+  it("moves multiple paths together while leaving locked layers untouched", async () => {
+    const { setPathsOffsets } = await import("./document");
+    const document = createDocument();
+    document.layers[0].paths.push(
+      { id: "path-a", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none" },
+      { id: "path-b", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none" }
+    );
+    const locked = createLayer("locked", "ロック");
+    locked.locked = true;
+    locked.paths.push({ id: "path-c", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none" });
+    document.layers.push(locked);
+
+    const moved = setPathsOffsets(document, [
+      { layerId: "layer-1", pathId: "path-a", offsetX: 10, offsetY: 5 },
+      { layerId: "layer-1", pathId: "path-b", offsetX: 20, offsetY: 15 },
+      { layerId: "locked", pathId: "path-c", offsetX: 30, offsetY: 25 }
+    ]);
+    expect(moved.layers[0].paths.map((path) => [path.offsetX, path.offsetY]))
+      .toEqual([[10, 5], [20, 15]]);
+    expect(moved.layers[1].paths[0].offsetX).toBeUndefined();
+  });
+
+  it("aligns multiple object bounds horizontally and vertically", async () => {
+    const { getPathAlignmentDeltas, alignPaths } = await import("./document");
+    const document = createDocument();
+    document.layers[0].paths.push(
+      { id: "left", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none", offsetX: 5, offsetY: 7 },
+      { id: "right", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none", offsetX: 40, offsetY: 30 }
+    );
+    const bounds = [
+      { layerId: "layer-1", pathId: "left", x: 5, y: 7, width: 20, height: 10 },
+      { layerId: "layer-1", pathId: "right", x: 40, y: 30, width: 10, height: 20 }
+    ];
+    expect(getPathAlignmentDeltas(bounds, "left").map((item) => item.deltaX)).toEqual([0, -35]);
+    expect(getPathAlignmentDeltas(bounds, "center-horizontal").map((item) => item.deltaX))
+      .toEqual([12.5, -22.5]);
+    expect(getPathAlignmentDeltas(bounds, "top").map((item) => item.deltaY)).toEqual([0, -23]);
+    expect(getPathAlignmentDeltas(bounds, "bottom").map((item) => item.deltaY)).toEqual([23, 0]);
+
+    const aligned = alignPaths(document, bounds, "left");
+    expect(aligned.layers[0].paths.map((path) => path.offsetX)).toEqual([5, 5]);
+    expect(alignPaths(document, bounds.slice(0, 1), "left")).toBe(document);
+    expect(alignPaths(document, bounds, "left").layers[0].paths[1].offsetY).toBe(30);
+  });
+
+  it("does not change an object when an alignment operation cannot move it", async () => {
+    const { alignPaths } = await import("./document");
+    const document = createDocument();
+    const bounds = [
+      { layerId: "layer-1", pathId: "missing-a", x: 0, y: 0, width: 10, height: 10 },
+      { layerId: "layer-1", pathId: "missing-b", x: 20, y: 20, width: 10, height: 10 }
+    ];
+    expect(alignPaths(document, bounds, "center-horizontal")).toBe(document);
+  });
+
 });
