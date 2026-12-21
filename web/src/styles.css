@@ -24,3 +24,8 @@
 .zoom-controls button:hover{background:#3b365c;border-color:#7769c9}
 .zoom-controls span{min-width:42px;text-align:center;color:#d4d7e0;font-variant-numeric:tabular-nums}
 .zoom-controls .zoom-reset{padding:2px 9px;font-size:10px}
+
+.alignment-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:12px}
+.alignment-grid button{height:31px;border:1px solid #514b70;border-radius:6px;background:#353047;color:#e5e1ff;font-size:17px;cursor:pointer}
+.alignment-grid button:hover{background:#484064;border-color:#7769c9}
+.selection-group-outline{fill:none;stroke:#b7aaff;stroke-width:1;stroke-dasharray:2 5;vector-effect:non-scaling-stroke;pointer-events:none;opacity:.85}

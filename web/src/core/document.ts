@@ -161,6 +161,115 @@ export function moveLayer(
   return { ...document, layers };
 }
 
+
+
+export interface PathReference {
+  layerId: string;
+  pathId: string;
+}
+
+export interface PathBounds extends PathReference {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type PathAlignment =
+  | "left"
+  | "center-horizontal"
+  | "right"
+  | "top"
+  | "center-vertical"
+  | "bottom";
+
+export interface PathOffsetUpdate extends PathReference {
+  offsetX: number;
+  offsetY: number;
+}
+
+export interface PathAlignmentDelta extends PathReference {
+  deltaX: number;
+  deltaY: number;
+}
+
+export function setPathsOffsets(
+  document: VectorDocument,
+  updates: readonly PathOffsetUpdate[]
+): VectorDocument {
+  if (updates.length === 0) return document;
+  const updateMap = new Map(updates.map((item) => [
+    `${item.layerId}:${item.pathId}`,
+    item
+  ]));
+  let changed = false;
+  const layers = document.layers.map((layer) => {
+    if (layer.locked) return layer;
+    let layerChanged = false;
+    const paths = layer.paths.map((path) => {
+      const update = updateMap.get(`${layer.id}:${path.id}`);
+      if (!update || !Number.isFinite(update.offsetX) || !Number.isFinite(update.offsetY)) return path;
+      if ((path.offsetX ?? 0) === update.offsetX && (path.offsetY ?? 0) === update.offsetY) return path;
+      changed = true;
+      layerChanged = true;
+      return { ...path, offsetX: update.offsetX, offsetY: update.offsetY };
+    });
+    return layerChanged ? { ...layer, paths } : layer;
+  });
+  return changed ? { ...document, layers } : document;
+}
+
+export function getPathAlignmentDeltas(
+  bounds: readonly PathBounds[],
+  alignment: PathAlignment
+): PathAlignmentDelta[] {
+  if (bounds.length < 2 || !bounds.every((item) =>
+    [item.x, item.y, item.width, item.height].every(Number.isFinite)
+  )) return [];
+
+  const left = Math.min(...bounds.map((item) => item.x));
+  const right = Math.max(...bounds.map((item) => item.x + item.width));
+  const top = Math.min(...bounds.map((item) => item.y));
+  const bottom = Math.max(...bounds.map((item) => item.y + item.height));
+  const centerX = (left + right) / 2;
+  const centerY = (top + bottom) / 2;
+
+  return bounds.map((item) => {
+    if (alignment === "left") return { layerId: item.layerId, pathId: item.pathId, deltaX: left - item.x, deltaY: 0 };
+    if (alignment === "center-horizontal") {
+      return { layerId: item.layerId, pathId: item.pathId, deltaX: centerX - (item.x + item.width / 2), deltaY: 0 };
+    }
+    if (alignment === "right") return { layerId: item.layerId, pathId: item.pathId, deltaX: right - (item.x + item.width), deltaY: 0 };
+    if (alignment === "top") return { layerId: item.layerId, pathId: item.pathId, deltaX: 0, deltaY: top - item.y };
+    if (alignment === "center-vertical") {
+      return { layerId: item.layerId, pathId: item.pathId, deltaX: 0, deltaY: centerY - (item.y + item.height / 2) };
+    }
+    return { layerId: item.layerId, pathId: item.pathId, deltaX: 0, deltaY: bottom - (item.y + item.height) };
+  });
+}
+
+export function alignPaths(
+  document: VectorDocument,
+  bounds: readonly PathBounds[],
+  alignment: PathAlignment
+): VectorDocument {
+  const deltas = getPathAlignmentDeltas(bounds, alignment);
+  if (deltas.length === 0) return document;
+  const updates: PathOffsetUpdate[] = [];
+  for (const delta of deltas) {
+    const layer = document.layers.find((item) => item.id === delta.layerId);
+    const path = layer?.paths.find((item) => item.id === delta.pathId);
+    if (!layer || layer.locked || !path) continue;
+    updates.push({
+      layerId: delta.layerId,
+      pathId: delta.pathId,
+      offsetX: (path.offsetX ?? 0) + delta.deltaX,
+      offsetY: (path.offsetY ?? 0) + delta.deltaY
+    });
+  }
+  return setPathsOffsets(document, updates);
+}
+
 export function pathDataFromPoints(points: ReadonlyArray<{ x: number; y: number }>): string {
   if (points.length === 0) return "";
 
