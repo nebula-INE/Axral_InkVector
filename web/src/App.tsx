@@ -3,17 +3,21 @@ import {
   addLayer,
   createDocument,
   createLayer,
+  alignPaths,
   duplicatePath,
+  getPathAlignmentDeltas,
   moveLayer,
   pathDataFromPoints,
   pathDataForShape,
   removeLayer,
   removePath,
   serializeSvg,
-  translatePath,
+  setPathsOffsets,
   updateLayer,
   updatePath,
-  type VectorDocument
+  type VectorDocument,
+  type PathAlignment,
+  type PathBounds
 } from "./core/document";
 import {
   commitDocumentHistory,
@@ -26,13 +30,16 @@ import { clampCanvasZoom, zoomViewportAt, type CanvasViewport } from "./core/vie
 
 type Tool = "pen" | "select" | "hand" | "rectangle" | "ellipse" | "line";
 type SelectionBounds = { x: number; y: number; width: number; height: number };
+type SelectedObject = PathBounds;
 type DragState = {
-  layerId: string;
-  pathId: string;
   startPoint: { x: number; y: number };
-  startOffsetX: number;
-  startOffsetY: number;
-  bounds: SelectionBounds;
+  objects: Array<{
+    layerId: string;
+    pathId: string;
+    startOffsetX: number;
+    startOffsetY: number;
+    bounds: SelectionBounds;
+  }>;
 };
 
 function isHexColor(value: string): boolean {
@@ -48,6 +55,7 @@ export default function App() {
   const [strokeWidth, setStrokeWidth] = useState(4);
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [selectedObjects, setSelectedObjects] = useState<SelectedObject[]>([]);
   const [selectionBounds, setSelectionBounds] = useState<SelectionBounds | null>(null);
   const [viewport, setViewport] = useState<CanvasViewport>({ zoom: 1, panX: 0, panY: 0 });
   const svgRef = useRef<SVGSVGElement>(null);
@@ -64,6 +72,78 @@ export default function App() {
   const selectedPath = selectedLayer?.paths.find((path) => path.id === selectedPathId);
   const selectedStrokeColor = selectedPath && isHexColor(selectedPath.stroke) ? selectedPath.stroke : "#20242d";
   const selectedFillColor = selectedPath && isHexColor(selectedPath.fill) ? selectedPath.fill : "#ffffff";
+
+  function boundsForSelection(items: readonly SelectedObject[]): SelectionBounds | null {
+    if (items.length === 0) return null;
+    const left = Math.min(...items.map((item) => item.x));
+    const top = Math.min(...items.map((item) => item.y));
+    const right = Math.max(...items.map((item) => item.x + item.width));
+    const bottom = Math.max(...items.map((item) => item.y + item.height));
+    return { x: left, y: top, width: right - left, height: bottom - top };
+  }
+
+  function applySelection(items: SelectedObject[]) {
+    setSelectedObjects(items);
+    const primary = items[items.length - 1];
+    setSelectedPathId(primary?.pathId ?? null);
+    setSelectedLayerId(primary?.layerId ?? null);
+    setSelectionBounds(boundsForSelection(items));
+  }
+
+  function clearSelection() {
+    applySelection([]);
+  }
+
+  function duplicateSelection() {
+    const copies = selectedObjects.flatMap((item) => {
+      const layer = document.layers.find((candidate) => candidate.id === item.layerId);
+      return layer && !layer.locked ? [{ ...item, newPathId: crypto.randomUUID() }] : [];
+    });
+    if (copies.length === 0) return;
+    commitDocument((current) => copies.reduce(
+      (next, copy) => duplicatePath(next, copy.layerId, copy.pathId, copy.newPathId), current
+    ));
+    applySelection(copies.map((copy) => ({
+      layerId: copy.layerId, pathId: copy.newPathId,
+      x: copy.x + 12, y: copy.y + 12, width: copy.width, height: copy.height
+    })));
+  }
+
+  function deleteSelection() {
+    if (selectedObjects.length === 0) return;
+    commitDocument((current) => selectedObjects.reduce(
+      (next, item) => removePath(next, item.layerId, item.pathId), current
+    ));
+    clearSelection();
+  }
+
+  function alignSelection(alignment: PathAlignment) {
+    if (selectedObjects.length < 2) return;
+    const deltas = getPathAlignmentDeltas(selectedObjects, alignment);
+    commitDocument((current) => alignPaths(current, selectedObjects, alignment));
+    const deltaMap = new Map(deltas.map((item) => [`${item.layerId}:${item.pathId}`, item]));
+    applySelection(selectedObjects.map((item) => {
+      const delta = deltaMap.get(`${item.layerId}:${item.pathId}`);
+      const layer = document.layers.find((candidate) => candidate.id === item.layerId);
+      return !delta || layer?.locked ? item : { ...item, x: item.x + delta.deltaX, y: item.y + delta.deltaY };
+    }));
+  }
+
+  function translateSelection(deltaX: number, deltaY: number) {
+    if (selectedObjects.length === 0) return;
+    commitDocument((current) => setPathsOffsets(current, selectedObjects.flatMap((item) => {
+      const layer = current.layers.find((candidate) => candidate.id === item.layerId);
+      const path = layer?.paths.find((candidate) => candidate.id === item.pathId);
+      return layer && path && !layer.locked ? [{
+        layerId: item.layerId, pathId: item.pathId,
+        offsetX: (path.offsetX ?? 0) + deltaX, offsetY: (path.offsetY ?? 0) + deltaY
+      }] : [];
+    })));
+    applySelection(selectedObjects.map((item) => {
+      const layer = document.layers.find((candidate) => candidate.id === item.layerId);
+      return layer?.locked ? item : { ...item, x: item.x + deltaX, y: item.y + deltaY };
+    }));
+  }
 
   function commitDocument(updater: (current: VectorDocument) => VectorDocument) {
     setHistory((current) => commitDocumentHistory(current, updater(current.present)));
@@ -144,36 +224,49 @@ export default function App() {
       const path = layer?.paths.find((item) => item.id === pathId);
       if (!pathElement || !path || !layer || !pathId || !layerId) {
         dragging.current = null;
-        setSelectedPathId(null);
-        setSelectedLayerId(null);
-        setSelectionBounds(null);
+        clearSelection();
         return;
       }
       const box = pathElement.getBBox();
       const offsetX = path.offsetX ?? 0;
       const offsetY = path.offsetY ?? 0;
-      const bounds = { x: box.x + offsetX, y: box.y + offsetY, width: box.width, height: box.height };
-      setSelectedPathId(pathId);
-      setSelectedLayerId(layerId);
+      const hit: SelectedObject = {
+        layerId, pathId, x: box.x + offsetX, y: box.y + offsetY,
+        width: box.width, height: box.height
+      };
+      const alreadySelected = selectedObjects.some((item) => item.layerId === layerId && item.pathId === pathId);
+      const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+      const deselecting = additive && alreadySelected;
+      const nextSelection = additive
+        ? alreadySelected
+          ? selectedObjects.filter((item) => item.layerId !== layerId || item.pathId !== pathId)
+          : [...selectedObjects, hit]
+        : alreadySelected ? selectedObjects : [hit];
+      applySelection(nextSelection);
       setActiveLayerId(layerId);
-      setSelectionBounds(bounds);
       dragging.current = null;
-      if (!layer.locked) {
-        event.currentTarget.setPointerCapture(event.pointerId);
-        gestureStart.current = document;
-        dragging.current = {
-          layerId, pathId, startPoint: pointFromEvent(event),
-          startOffsetX: offsetX, startOffsetY: offsetY, bounds
-        };
+      if (!deselecting && !layer.locked && nextSelection.length > 0) {
+        const movable = nextSelection.flatMap((item) => {
+          const owner = document.layers.find((candidate) => candidate.id === item.layerId);
+          const selected = owner?.paths.find((candidate) => candidate.id === item.pathId);
+          return owner && selected && !owner.locked ? [{
+            layerId: item.layerId, pathId: item.pathId,
+            startOffsetX: selected.offsetX ?? 0, startOffsetY: selected.offsetY ?? 0,
+            bounds: { x: item.x, y: item.y, width: item.width, height: item.height }
+          }] : [];
+        });
+        if (movable.length > 0) {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          gestureStart.current = document;
+          dragging.current = { startPoint: pointFromEvent(event), objects: movable };
+        }
       }
       return;
     }
 
     if (activeLayer.locked || !activeLayer.visible) return;
     const drawingTool = tool as "pen" | "rectangle" | "ellipse" | "line";
-    setSelectedPathId(null);
-    setSelectedLayerId(null);
-    setSelectionBounds(null);
+    clearSelection();
     event.currentTarget.setPointerCapture(event.pointerId);
     drawing.current = true;
     gestureStart.current = document;
@@ -235,11 +328,13 @@ export default function App() {
     const point = pointFromEvent(event);
     const deltaX = point.x - drag.startPoint.x;
     const deltaY = point.y - drag.startPoint.y;
-    updateDocumentTransient((current) => updatePath(current, drag.layerId, drag.pathId, {
-      offsetX: drag.startOffsetX + deltaX,
-      offsetY: drag.startOffsetY + deltaY
-    }));
-    setSelectionBounds({ ...drag.bounds, x: drag.bounds.x + deltaX, y: drag.bounds.y + deltaY });
+    updateDocumentTransient((current) => setPathsOffsets(current, drag.objects.map((item) => ({
+      layerId: item.layerId, pathId: item.pathId,
+      offsetX: item.startOffsetX + deltaX, offsetY: item.startOffsetY + deltaY
+    }))));
+    const moved = new Map(drag.objects.map((item) => [`${item.layerId}:${item.pathId}`, item]));
+    applySelection(selectedObjects.map((item) => moved.has(`${item.layerId}:${item.pathId}`)
+      ? { ...item, x: item.x + deltaX, y: item.y + deltaY } : item));
   }
 
   function onPointerUp() {
@@ -301,9 +396,7 @@ export default function App() {
         layers: [{ id: "layer-imported", name: "インポート", visible: true, locked: false, opacity: 1, paths }]
       }));
       setActiveLayerId("layer-imported");
-      setSelectedPathId(null);
-      setSelectedLayerId(null);
-      setSelectionBounds(null);
+      clearSelection();
     };
     reader.readAsText(file);
   }
@@ -312,9 +405,7 @@ export default function App() {
     const layer = createLayer(crypto.randomUUID(), `レイヤー ${document.layers.length + 1}`);
     commitDocument((current) => addLayer(current, layer));
     setActiveLayerId(layer.id);
-    setSelectedPathId(null);
-    setSelectedLayerId(null);
-    setSelectionBounds(null);
+    clearSelection();
   }
 
   function deleteLayer(layerId: string) {
@@ -325,10 +416,8 @@ export default function App() {
     if (activeLayerId === layerId) {
       setActiveLayerId(next.layers[Math.min(removedIndex, next.layers.length - 1)].id);
     }
-    if (selectedLayerId === layerId) {
-      setSelectedPathId(null);
-      setSelectedLayerId(null);
-      setSelectionBounds(null);
+    if (selectedObjects.some((item) => item.layerId === layerId)) {
+      applySelection(selectedObjects.filter((item) => item.layerId !== layerId));
     }
   }
 
@@ -346,36 +435,26 @@ export default function App() {
           event.target.matches("input, textarea, select, [contenteditable='true']")) return;
       if (event.key === "Escape") {
         dragging.current = null;
-        setSelectedPathId(null);
-        setSelectedLayerId(null);
-        setSelectionBounds(null);
+        clearSelection();
         return;
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
         event.preventDefault();
         setHistory((current) => event.shiftKey ? redoDocumentHistory(current) : undoDocumentHistory(current));
-        setSelectedPathId(null);
-        setSelectedLayerId(null);
-        setSelectionBounds(null);
+        clearSelection();
         return;
       }
-      if (!selectedPathId || !selectedLayerId || !selectedPath || !selectedLayer || selectedLayer.locked) return;
+      if (selectedObjects.length === 0) return;
 
       if (event.key === "Delete" || event.key === "Backspace") {
         event.preventDefault();
-        commitDocument((current) => removePath(current, selectedLayerId, selectedPathId));
-        setSelectedPathId(null);
-        setSelectedLayerId(null);
-        setSelectionBounds(null);
+        deleteSelection();
         return;
       }
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") {
         event.preventDefault();
-        const id = crypto.randomUUID();
-        commitDocument((current) => duplicatePath(current, selectedLayerId, selectedPathId, id));
-        setSelectedPathId(id);
-        setSelectionBounds((bounds) => bounds ? { ...bounds, x: bounds.x + 12, y: bounds.y + 12 } : bounds);
+        duplicateSelection();
         return;
       }
 
@@ -386,14 +465,13 @@ export default function App() {
         : event.key === "ArrowDown" ? [0, step] : null;
       if (delta) {
         event.preventDefault();
-        commitDocument((current) => translatePath(current, selectedLayerId, selectedPathId, delta[0], delta[1]));
-        setSelectionBounds((bounds) => bounds ? { ...bounds, x: bounds.x + delta[0], y: bounds.y + delta[1] } : bounds);
+        translateSelection(delta[0], delta[1]);
       }
     }
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [selectedPathId, selectedLayerId, selectedPath, selectedLayer]);
+  }, [selectedPathId, selectedLayerId, selectedPath, selectedLayer, selectedObjects]);
 
   return (
     <main className="app-shell">
@@ -430,7 +508,7 @@ export default function App() {
               <button type="button" onClick={() => zoomBy(1.25)} aria-label="拡大" title="拡大">＋</button>
               <button type="button" className="zoom-reset" onClick={resetViewport} title="表示をリセット">全体表示</button>
             </div>
-            <span className="mode-label">{tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "クリックで選択・ドラッグで移動" : "ドラッグでキャンバスを移動"}</span>
+            <span className="mode-label">{tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "クリックで選択・Shift+クリックで複数選択" : "ドラッグでキャンバスを移動"}</span>
           </div>
           <div className="canvas-stage" onWheel={onCanvasWheel}>
             <svg ref={svgRef} className="artboard" viewBox={`0 0 ${document.width} ${document.height}`}
@@ -500,26 +578,29 @@ export default function App() {
             })}
           </div>
           <div className="panel-heading properties-heading">オブジェクト</div>
-          {selectedPath ? (
+          {selectedObjects.length > 1 ? (
+            <>
+              <p className="inspector-note">{selectedObjects.length}個のオブジェクトを選択中です。ドラッグまたは矢印キーでまとめて移動できます。</p>
+              <div className="object-actions">
+                <button className="object-action-button" onClick={duplicateSelection}>複製</button>
+                <button className="object-action-button danger" onClick={deleteSelection}>削除</button>
+              </div>
+              <div className="alignment-grid" role="group" aria-label="複数オブジェクトの整列">
+                <button type="button" title="左揃え" aria-label="左揃え" onClick={() => alignSelection("left")}>⇤</button>
+                <button type="button" title="左右中央揃え" aria-label="左右中央揃え" onClick={() => alignSelection("center-horizontal")}>↔</button>
+                <button type="button" title="右揃え" aria-label="右揃え" onClick={() => alignSelection("right")}>⇥</button>
+                <button type="button" title="上揃え" aria-label="上揃え" onClick={() => alignSelection("top")}>⇡</button>
+                <button type="button" title="上下中央揃え" aria-label="上下中央揃え" onClick={() => alignSelection("center-vertical")}>↕</button>
+                <button type="button" title="下揃え" aria-label="下揃え" onClick={() => alignSelection("bottom")}>⇣</button>
+              </div>
+              <p className="inspector-note">整列は選択オブジェクト全体の外接範囲を基準にします。ロック中のレイヤーは移動しません。</p>
+            </>
+          ) : selectedPath ? (
             <>
               <p className="inspector-note">パスを選択中です。ドラッグまたは矢印キーで移動できます。</p>
               <div className="object-actions">
-                <button className="object-action-button" disabled={selectedLayer?.locked ?? true}
-                  onClick={() => {
-                    if (!selectedLayerId || !selectedPathId) return;
-                    const id = crypto.randomUUID();
-                    commitDocument((current) => duplicatePath(current, selectedLayerId, selectedPathId, id));
-                    setSelectedPathId(id);
-                    setSelectionBounds((bounds) => bounds ? { ...bounds, x: bounds.x + 12, y: bounds.y + 12 } : bounds);
-                  }}>複製</button>
-                <button className="object-action-button danger" disabled={selectedLayer?.locked ?? true}
-                  onClick={() => {
-                    if (!selectedLayerId || !selectedPathId) return;
-                    commitDocument((current) => removePath(current, selectedLayerId, selectedPathId));
-                    setSelectedPathId(null);
-                    setSelectedLayerId(null);
-                    setSelectionBounds(null);
-                  }}>削除</button>
+                <button className="object-action-button" disabled={selectedLayer?.locked ?? true} onClick={duplicateSelection}>複製</button>
+                <button className="object-action-button danger" disabled={selectedLayer?.locked ?? true} onClick={deleteSelection}>削除</button>
               </div>
               <div className="object-properties">
                 <label className="property-label" htmlFor="selected-stroke-color"><span>線の色</span><input id="selected-stroke-color" className="property-color" type="color"
@@ -542,7 +623,7 @@ export default function App() {
               </div>
             </>
           ) : (
-            <p className="inspector-note">選択ツールでキャンバス上のパスをクリックすると、色や線幅を編集できます。</p>
+            <p className="inspector-note">選択ツールでキャンバス上のパスをクリックすると、色や線幅を編集できます。Shift+クリックで複数選択できます。</p>
           )}
           <div className="panel-heading properties-heading">レイヤー設定</div>
           <label className="property-label"><span>不透明度</span><strong>{Math.round(activeLayer.opacity * 100)}%</strong></label>
