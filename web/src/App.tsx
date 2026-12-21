@@ -6,6 +6,7 @@ import {
   alignPaths,
   duplicatePath,
   getPathAlignmentDeltas,
+  getPathsIntersectingBounds,
   moveLayer,
   pathDataFromPoints,
   pathDataForShape,
@@ -41,6 +42,11 @@ type DragState = {
     bounds: SelectionBounds;
   }>;
 };
+type MarqueeDragState = {
+  startPoint: { x: number; y: number };
+  additive: boolean;
+  baseSelection: SelectedObject[];
+};
 
 function isHexColor(value: string): boolean {
   return /^#[0-9a-f]{6}$/i.test(value);
@@ -57,6 +63,7 @@ export default function App() {
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [selectedObjects, setSelectedObjects] = useState<SelectedObject[]>([]);
   const [selectionBounds, setSelectionBounds] = useState<SelectionBounds | null>(null);
+  const [marqueeBounds, setMarqueeBounds] = useState<SelectionBounds | null>(null);
   const [viewport, setViewport] = useState<CanvasViewport>({ zoom: 1, panX: 0, panY: 0 });
   const svgRef = useRef<SVGSVGElement>(null);
   const samples = useRef<Array<{ x: number; y: number }>>([]);
@@ -66,6 +73,7 @@ export default function App() {
   const drawingKind = useRef<"pen" | "rectangle" | "ellipse" | "line" | null>(null);
   const gestureStart = useRef<VectorDocument | null>(null);
   const dragging = useRef<DragState | null>(null);
+  const marquee = useRef<MarqueeDragState | null>(null);
   const panDrag = useRef<{ startX: number; startY: number; startPanX: number; startPanY: number } | null>(null);
   const activeLayer = document.layers.find((layer) => layer.id === activeLayerId) ?? document.layers[0];
   const selectedLayer = document.layers.find((layer) => layer.id === selectedLayerId);
@@ -224,7 +232,15 @@ export default function App() {
       const path = layer?.paths.find((item) => item.id === pathId);
       if (!pathElement || !path || !layer || !pathId || !layerId) {
         dragging.current = null;
-        clearSelection();
+        const startPoint = pointFromEvent(event);
+        const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+        marquee.current = {
+          startPoint,
+          additive,
+          baseSelection: additive ? selectedObjects : []
+        };
+        setMarqueeBounds({ x: startPoint.x, y: startPoint.y, width: 0, height: 0 });
+        event.currentTarget.setPointerCapture(event.pointerId);
         return;
       }
       const box = pathElement.getBBox();
@@ -297,6 +313,18 @@ export default function App() {
       return;
     }
 
+    const selectionDrag = marquee.current;
+    if (selectionDrag && tool === "select") {
+      const point = pointFromEvent(event);
+      setMarqueeBounds({
+        x: Math.min(selectionDrag.startPoint.x, point.x),
+        y: Math.min(selectionDrag.startPoint.y, point.y),
+        width: Math.abs(point.x - selectionDrag.startPoint.x),
+        height: Math.abs(point.y - selectionDrag.startPoint.y)
+      });
+      return;
+    }
+
     const pathId = activePathRef.current;
     if (drawing.current && pathId && drawingKind.current) {
       const nextPoint = pointFromEvent(event);
@@ -337,8 +365,51 @@ export default function App() {
       ? { ...item, x: item.x + deltaX, y: item.y + deltaY } : item));
   }
 
-  function onPointerUp() {
+  function onPointerUp(event: PointerEvent<SVGSVGElement>) {
     panDrag.current = null;
+    const selectionDrag = marquee.current;
+    if (selectionDrag) {
+      const endPoint = pointFromEvent(event);
+      const width = Math.abs(endPoint.x - selectionDrag.startPoint.x);
+      const height = Math.abs(endPoint.y - selectionDrag.startPoint.y);
+      const base = selectionDrag.baseSelection;
+      let hits: SelectedObject[] = [];
+      if (Math.hypot(width, height) >= 3) {
+        const svg = svgRef.current;
+        const candidates = svg
+          ? Array.from(svg.querySelectorAll<SVGPathElement>("path[data-path-id]")).flatMap((element) => {
+            const layerId = element.dataset.layerId;
+            const pathId = element.dataset.pathId;
+            const layer = document.layers.find((item) => item.id === layerId);
+            const path = layer?.paths.find((item) => item.id === pathId);
+            if (!layer || !path || !layerId || !pathId) return [];
+            const box = element.getBBox();
+            return [{
+              layerId,
+              pathId,
+              x: box.x + (path.offsetX ?? 0),
+              y: box.y + (path.offsetY ?? 0),
+              width: box.width,
+              height: box.height
+            }];
+          })
+          : [];
+        const marqueeRect = {
+          x: Math.min(selectionDrag.startPoint.x, endPoint.x),
+          y: Math.min(selectionDrag.startPoint.y, endPoint.y),
+          width,
+          height
+        };
+        hits = getPathsIntersectingBounds(candidates, marqueeRect);
+      }
+      const combined = new Map<string, SelectedObject>();
+      [...base, ...hits].forEach((item) => combined.set(item.layerId + ":" + item.pathId, item));
+      const nextSelection = [...combined.values()];
+      applySelection(nextSelection);
+      if (hits.length > 0) setActiveLayerId(hits[hits.length - 1].layerId);
+      marquee.current = null;
+      setMarqueeBounds(null);
+    }
     if (drawing.current && drawingKind.current !== "pen" && activePathRef.current && gestureStart.current) {
       const pathId = activePathRef.current;
       const originalDocument = gestureStart.current;
@@ -435,6 +506,8 @@ export default function App() {
           event.target.matches("input, textarea, select, [contenteditable='true']")) return;
       if (event.key === "Escape") {
         dragging.current = null;
+        marquee.current = null;
+        setMarqueeBounds(null);
         clearSelection();
         return;
       }
@@ -508,7 +581,7 @@ export default function App() {
               <button type="button" onClick={() => zoomBy(1.25)} aria-label="拡大" title="拡大">＋</button>
               <button type="button" className="zoom-reset" onClick={resetViewport} title="表示をリセット">全体表示</button>
             </div>
-            <span className="mode-label">{tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "クリックで選択・Shift+クリックで複数選択" : "ドラッグでキャンバスを移動"}</span>
+            <span className="mode-label">{tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "ドラッグで範囲選択・Shift+クリックで追加選択" : "ドラッグでキャンバスを移動"}</span>
           </div>
           <div className="canvas-stage" onWheel={onCanvasWheel}>
             <svg ref={svgRef} className="artboard" viewBox={`0 0 ${document.width} ${document.height}`}
@@ -539,6 +612,10 @@ export default function App() {
               {selectionBounds && selectedObjects.length > 1 && (
                 <rect className="selection-group-outline" x={selectionBounds.x} y={selectionBounds.y}
                   width={Math.max(selectionBounds.width, 1)} height={Math.max(selectionBounds.height, 1)} />
+              )}
+              {marqueeBounds && (
+                <rect className="marquee-selection" x={marqueeBounds.x} y={marqueeBounds.y}
+                  width={marqueeBounds.width} height={marqueeBounds.height} />
               )}
             </svg>
           </div>
@@ -631,7 +708,7 @@ export default function App() {
               </div>
             </>
           ) : (
-            <p className="inspector-note">選択ツールでキャンバス上のパスをクリックすると、色や線幅を編集できます。Shift+クリックで複数選択できます。</p>
+            <p className="inspector-note">選択ツールでパスをクリックするか、空白部分からドラッグして範囲選択できます。Shift+クリック／ドラッグで選択を追加できます。</p>
           )}
           <div className="panel-heading properties-heading">レイヤー設定</div>
           <label className="property-label"><span>不透明度</span><strong>{Math.round(activeLayer.opacity * 100)}%</strong></label>
