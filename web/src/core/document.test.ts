@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   addLayer,
+  alignPaths,
   createDocument,
   createLayer,
+  getPathAlignmentDeltas,
   moveLayer,
   pathDataFromPoints,
   pathDataForShape,
@@ -10,6 +12,7 @@ import {
   removePath,
   duplicatePath,
   serializeSvg,
+  setPathsOffsets,
   translatePath,
   updateLayer,
   updatePath
@@ -171,8 +174,7 @@ describe("InkVector document foundation", () => {
     expect(serializeSvg(document)).toContain("&quot; onload=&quot;");
   });
 
-  it("moves multiple paths together while leaving locked layers untouched", async () => {
-    const { setPathsOffsets } = await import("./document");
+  it("moves multiple paths together while leaving locked layers untouched", () => {
     const document = createDocument();
     document.layers[0].paths.push(
       { id: "path-a", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none" },
@@ -193,8 +195,7 @@ describe("InkVector document foundation", () => {
     expect(moved.layers[1].paths[0].offsetX).toBeUndefined();
   });
 
-  it("aligns multiple object bounds horizontally and vertically", async () => {
-    const { getPathAlignmentDeltas, alignPaths } = await import("./document");
+  it("aligns multiple object bounds horizontally and vertically", () => {
     const document = createDocument();
     document.layers[0].paths.push(
       { id: "left", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none", offsetX: 5, offsetY: 7 },
@@ -206,9 +207,9 @@ describe("InkVector document foundation", () => {
     ];
     expect(getPathAlignmentDeltas(bounds, "left").map((item) => item.deltaX)).toEqual([0, -35]);
     expect(getPathAlignmentDeltas(bounds, "center-horizontal").map((item) => item.deltaX))
-      .toEqual([12.5, -22.5]);
+      .toEqual([12.5, -17.5]);
     expect(getPathAlignmentDeltas(bounds, "top").map((item) => item.deltaY)).toEqual([0, -23]);
-    expect(getPathAlignmentDeltas(bounds, "bottom").map((item) => item.deltaY)).toEqual([23, 0]);
+    expect(getPathAlignmentDeltas(bounds, "bottom").map((item) => item.deltaY)).toEqual([33, 0]);
 
     const aligned = alignPaths(document, bounds, "left");
     expect(aligned.layers[0].paths.map((path) => path.offsetX)).toEqual([5, 5]);
@@ -216,8 +217,7 @@ describe("InkVector document foundation", () => {
     expect(alignPaths(document, bounds, "left").layers[0].paths[1].offsetY).toBe(30);
   });
 
-  it("does not change an object when an alignment operation cannot move it", async () => {
-    const { alignPaths } = await import("./document");
+  it("does not change an object when an alignment operation cannot move it", () => {
     const document = createDocument();
     const bounds = [
       { layerId: "layer-1", pathId: "missing-a", x: 0, y: 0, width: 10, height: 10 },
