@@ -175,6 +175,31 @@ export interface PathBounds extends PathReference {
   height: number;
 }
 
+export interface RectangleBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function getPathsIntersectingBounds(
+  paths: readonly PathBounds[],
+  bounds: RectangleBounds
+): PathBounds[] {
+  if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) return [];
+  const left = Math.min(bounds.x, bounds.x + bounds.width);
+  const right = Math.max(bounds.x, bounds.x + bounds.width);
+  const top = Math.min(bounds.y, bounds.y + bounds.height);
+  const bottom = Math.max(bounds.y, bounds.y + bounds.height);
+  return paths.filter((path) => {
+    if (![path.x, path.y, path.width, path.height].every(Number.isFinite) ||
+        path.width < 0 || path.height < 0) return false;
+    const pathRight = path.x + path.width;
+    const pathBottom = path.y + path.height;
+    return path.x <= right && pathRight >= left && path.y <= bottom && pathBottom >= top;
+  });
+}
+
 export type PathAlignment =
   | "left"
   | "center-horizontal"
