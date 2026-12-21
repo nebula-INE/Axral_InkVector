@@ -528,8 +528,16 @@ export default function App() {
                   strokeLinecap="round" strokeLinejoin="round" opacity={layer.opacity}
                   pointerEvents={tool === "select" ? "visiblePainted" : "none"} />)
               )}
-              {selectionBounds && selectedPath && selectedLayer?.visible && (
-                <rect className="selection-outline" x={selectionBounds.x} y={selectionBounds.y}
+              {selectedObjects.map((item) => {
+                const layer = document.layers.find((candidate) => candidate.id === item.layerId);
+                return layer?.visible ? (
+                  <rect key={`${item.layerId}:${item.pathId}`} className="selection-outline"
+                    x={item.x} y={item.y}
+                    width={Math.max(item.width, 1)} height={Math.max(item.height, 1)} />
+                ) : null;
+              })}
+              {selectionBounds && selectedObjects.length > 1 && (
+                <rect className="selection-group-outline" x={selectionBounds.x} y={selectionBounds.y}
                   width={Math.max(selectionBounds.width, 1)} height={Math.max(selectionBounds.height, 1)} />
               )}
             </svg>
