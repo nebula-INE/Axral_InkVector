@@ -233,6 +233,11 @@ describe("InkVector document foundation", () => {
     expect(expandGroupedPathReferences(nested, [a])).toEqual([a, b]);
     expect(expandGroupedPathReferences(nested, [c])).toEqual([a, b, c]);
 
+    const outerUngrouped = ungroupPaths(nested, expandGroupedPathReferences(nested, [c]));
+    expect(getPathGroupIds(outerUngrouped, a)).toEqual(["child-group"]);
+    expect(getPathGroupIds(outerUngrouped, b)).toEqual(["child-group"]);
+    expect(getPathGroupIds(outerUngrouped, c)).toEqual([]);
+
     const childUngrouped = ungroupPaths(nested, [a]);
     expect(getPathGroupIds(childUngrouped, a)).toEqual(["outer-group"]);
     expect(getPathGroupIds(childUngrouped, b)).toEqual(["outer-group"]);
