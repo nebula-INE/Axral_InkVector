@@ -204,19 +204,26 @@ export function expandGroupedPathReferences(
     const groupId = getPathGroupId(document, reference);
     return groupId === null ? [] : [JSON.stringify([reference.layerId, groupId])];
   }));
+  const requestedKeys = new Set(references.map((reference) =>
+    JSON.stringify([reference.layerId, reference.pathId])
+  ));
   const expanded = new Map<string, PathReference>();
-  for (const reference of references) {
-    expanded.set(JSON.stringify([reference.layerId, reference.pathId]), reference);
-  }
+  // Return selected references in document order instead of putting the clicked
+  // object first. This keeps selection and duplicate operations deterministic.
   for (const layer of document.layers) {
     for (const path of layer.paths) {
+      const key = JSON.stringify([layer.id, path.id]);
       const belongsToSelectedGroup = groupIdsFromPath(path).some((groupId) =>
         groupKeys.has(JSON.stringify([layer.id, groupId]))
       );
-      if (belongsToSelectedGroup) {
-        expanded.set(JSON.stringify([layer.id, path.id]), { layerId: layer.id, pathId: path.id });
+      if (requestedKeys.has(key) || belongsToSelectedGroup) {
+        expanded.set(key, { layerId: layer.id, pathId: path.id });
       }
     }
+  }
+  for (const reference of references) {
+    const key = JSON.stringify([reference.layerId, reference.pathId]);
+    if (!expanded.has(key)) expanded.set(key, reference);
   }
   return [...expanded.values()];
 }
