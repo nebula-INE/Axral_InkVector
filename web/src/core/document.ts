@@ -172,6 +172,13 @@ export interface PathReference {
   pathId: string;
 }
 
+export interface PathGroupTreeNode {
+  id: string;
+  /** All paths directly or indirectly contained in this group, in document order. */
+  pathIds: string[];
+  children: PathGroupTreeNode[];
+}
+
 function groupIdsFromPath(path: VectorPath | undefined): string[] {
   if (!path) return [];
   const parents = Array.isArray(path.parentGroupIds)
@@ -182,6 +189,24 @@ function groupIdsFromPath(path: VectorPath | undefined): string[] {
     : null;
   if (leaf && parents[parents.length - 1] !== leaf) return [...parents, leaf];
   return parents;
+}
+
+/** Builds a nested, deterministic tree of groups for a single layer. */
+export function buildPathGroupTree(layer: Pick<VectorLayer, "paths">): PathGroupTreeNode[] {
+  const roots: PathGroupTreeNode[] = [];
+  for (const path of layer.paths) {
+    let siblings = roots;
+    for (const groupId of groupIdsFromPath(path)) {
+      let node = siblings.find((candidate) => candidate.id === groupId);
+      if (!node) {
+        node = { id: groupId, pathIds: [], children: [] };
+        siblings.push(node);
+      }
+      if (!node.pathIds.includes(path.id)) node.pathIds.push(path.id);
+      siblings = node.children;
+    }
+  }
+  return roots;
 }
 
 export function getPathGroupIds(document: VectorDocument, reference: PathReference): string[] {
