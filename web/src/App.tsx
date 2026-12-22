@@ -7,6 +7,7 @@ import {
   duplicatePath,
   expandGroupedPathReferences,
   getPathGroupId,
+  getPathGroupIds,
   groupPaths,
   ungroupPaths,
   getPathAlignmentDeltas,
@@ -144,22 +145,27 @@ export default function App() {
     });
     if (copies.length === 0) return;
 
-    const duplicatedGroups = new Map<string, PathReference[]>();
+    const duplicatedGroups = new Map<string, { depth: number; references: PathReference[] }>();
     for (const copy of copies) {
-      const groupId = getPathGroupId(document, copy);
-      if (!groupId) continue;
-      const key = JSON.stringify([copy.layerId, groupId]);
-      const references = duplicatedGroups.get(key) ?? [];
-      references.push({ layerId: copy.layerId, pathId: copy.newPathId });
-      duplicatedGroups.set(key, references);
+      const ancestry = getPathGroupIds(document, copy);
+      ancestry.forEach((groupId, depth) => {
+        const key = JSON.stringify([copy.layerId, depth, groupId]);
+        const entry = duplicatedGroups.get(key) ?? { depth, references: [] };
+        entry.references.push({ layerId: copy.layerId, pathId: copy.newPathId });
+        duplicatedGroups.set(key, entry);
+      });
     }
 
     commitDocument((current) => {
       let next = copies.reduce(
         (updated, copy) => duplicatePath(updated, copy.layerId, copy.pathId, copy.newPathId), current
       );
-      for (const references of duplicatedGroups.values()) {
-        if (references.length > 1) next = groupPaths(next, references, crypto.randomUUID());
+      // Recreate child groups first, then wrap them in independently identified parents.
+      const groups = [...duplicatedGroups.values()].sort((left, right) => right.depth - left.depth);
+      for (const group of groups) {
+        if (group.references.length > 1) {
+          next = groupPaths(next, group.references, crypto.randomUUID());
+        }
       }
       return next;
     });
@@ -537,10 +543,22 @@ export default function App() {
       const height = Number.parseFloat(root.getAttribute("height") ?? "") || document.height;
       const paths = Array.from(root.querySelectorAll("path")).map((element) => {
         const translation = (element.getAttribute("transform") ?? "").match(/translate\(\s*(-?[\d.]+)(?:[,\s]+(-?[\d.]+))?\s*\)/);
-        const importedGroupId = element.closest("g[data-inkvector-group]")?.getAttribute("data-inkvector-group")?.trim();
+        const importedGroups: string[] = [];
+        let ancestor = element.parentElement;
+        while (ancestor && ancestor !== root) {
+          if (ancestor.tagName.toLowerCase() === "g") {
+            const groupId = ancestor.getAttribute("data-inkvector-group")?.trim();
+            if (groupId && groupId.length <= 256) importedGroups.push(groupId);
+          }
+          ancestor = ancestor.parentElement;
+        }
+        importedGroups.reverse();
         return {
           id: crypto.randomUUID(),
-          ...(importedGroupId && importedGroupId.length <= 256 ? { groupId: importedGroupId } : {}),
+          ...(importedGroups.length > 0 ? {
+            groupId: importedGroups[importedGroups.length - 1],
+            ...(importedGroups.length > 1 ? { parentGroupIds: importedGroups.slice(0, -1) } : {})
+          } : {}),
           d: element.getAttribute("d") ?? "",
           stroke: element.getAttribute("stroke") ?? "#20242d",
           strokeWidth: Number.parseFloat(element.getAttribute("stroke-width") ?? "2") || 2,
