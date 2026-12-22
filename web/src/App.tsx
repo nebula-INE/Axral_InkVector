@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type PointerEvent, type WheelEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode, type WheelEvent } from "react";
 import {
   addLayer,
+  buildPathGroupTree,
   createDocument,
   createLayer,
   alignPaths,
@@ -24,7 +25,8 @@ import {
   updatePath,
   type VectorDocument,
   type PathAlignment,
-  type PathBounds
+  type PathBounds,
+  type PathGroupTreeNode
 } from "./core/document";
 import {
   commitDocumentHistory,
@@ -68,6 +70,7 @@ export default function App() {
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [selectedObjects, setSelectedObjects] = useState<SelectedObject[]>([]);
+  const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(() => new Set());
   const [selectionBounds, setSelectionBounds] = useState<SelectionBounds | null>(null);
   const [marqueeBounds, setMarqueeBounds] = useState<SelectionBounds | null>(null);
   const [viewport, setViewport] = useState<CanvasViewport>({ zoom: 1, panX: 0, panY: 0 });
@@ -82,6 +85,15 @@ export default function App() {
   const marquee = useRef<MarqueeDragState | null>(null);
   const panDrag = useRef<{ startX: number; startY: number; startPanX: number; startPanY: number } | null>(null);
   const activeLayer = document.layers.find((layer) => layer.id === activeLayerId) ?? document.layers[0];
+  const activeGroupTree = buildPathGroupTree(activeLayer);
+  const groupLabels = new Map<string, string>();
+  function assignGroupLabels(nodes: PathGroupTreeNode[]) {
+    for (const node of nodes) {
+      groupLabels.set(node.id, `グループ ${groupLabels.size + 1}`);
+      assignGroupLabels(node.children);
+    }
+  }
+  assignGroupLabels(activeGroupTree);
   const selectedLayer = document.layers.find((layer) => layer.id === selectedLayerId);
   const selectedPath = selectedLayer?.paths.find((path) => path.id === selectedPathId);
   const selectedStrokeColor = selectedPath && isHexColor(selectedPath.stroke) ? selectedPath.stroke : "#20242d";
@@ -136,6 +148,79 @@ export default function App() {
 
   function clearSelection() {
     applySelection([]);
+  }
+
+  function toggleGroupCollapsed(groupId: string) {
+    setCollapsedGroupIds((current) => {
+      const next = new Set(current);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  }
+
+  function selectGroupNode(node: PathGroupTreeNode) {
+    if (!activeLayer.visible) return;
+    const elements = Array.from(
+      svgRef.current?.querySelectorAll<SVGPathElement>("path[data-path-id]") ?? []
+    );
+    const selection = activeLayer.paths.filter((path) => node.pathIds.includes(path.id)).flatMap((path) => {
+      const element = elements.find((candidate) =>
+        candidate.dataset.layerId === activeLayer.id && candidate.dataset.pathId === path.id
+      );
+      if (!element) return [];
+      try {
+        const bounds = element.getBBox();
+        return [{
+          layerId: activeLayer.id,
+          pathId: path.id,
+          x: bounds.x + (path.offsetX ?? 0),
+          y: bounds.y + (path.offsetY ?? 0),
+          width: bounds.width,
+          height: bounds.height
+        }];
+      } catch {
+        return [];
+      }
+    });
+    if (selection.length === 0) return;
+    setTool("select");
+    applySelection(selection);
+  }
+
+  function renderGroupTree(nodes: PathGroupTreeNode[], depth = 0): ReactNode {
+    return nodes.map((node) => {
+      const collapsed = collapsedGroupIds.has(node.id);
+      const selectedCount = node.pathIds.filter((pathId) =>
+        selectedObjects.some((item) => item.layerId === activeLayer.id && item.pathId === pathId)
+      ).length;
+      const selected = node.pathIds.length > 0 && selectedCount === node.pathIds.length;
+      return (
+        <div className="group-tree-node" key={node.id}>
+          <div className="group-tree-row" style={{ paddingLeft: `${depth * 12}px` }}>
+            <button type="button" className="group-tree-toggle"
+              disabled={node.children.length === 0}
+              aria-label={collapsed ? "グループを展開" : "グループを折りたたむ"}
+              aria-expanded={node.children.length === 0 ? undefined : !collapsed}
+              onClick={() => toggleGroupCollapsed(node.id)}>
+              {node.children.length === 0 ? "·" : collapsed ? "▸" : "▾"}
+            </button>
+            <button type="button"
+              className={selected ? "group-tree-select selected" : "group-tree-select"}
+              disabled={!activeLayer.visible}
+              onClick={() => selectGroupNode(node)}
+              title={`このグループと子グループの ${node.pathIds.length} 個のオブジェクトを選択`}>
+              <span className="group-tree-icon">▱</span>
+              <span>{groupLabels.get(node.id) ?? "グループ"}</span>
+              <small>{node.pathIds.length}</small>
+            </button>
+          </div>
+          {!collapsed && node.children.length > 0 && (
+            <div className="group-tree-children">{renderGroupTree(node.children, depth + 1)}</div>
+          )}
+        </div>
+      );
+    });
   }
 
   function duplicateSelection() {
@@ -769,6 +854,15 @@ export default function App() {
                 </div>
               );
             })}
+          </div>
+          <div className="panel-heading group-tree-heading">
+            <span>グループ階層</span>
+            <small>{groupLabels.size} groups</small>
+          </div>
+          <div className="group-tree">
+            {activeGroupTree.length > 0
+              ? renderGroupTree(activeGroupTree)
+              : <p className="inspector-note group-tree-empty">このレイヤーにグループはありません。複数のオブジェクトを選択してグループ化できます。</p>}
           </div>
           <div className="panel-heading properties-heading">オブジェクト</div>
           {selectedObjects.length > 1 ? (
