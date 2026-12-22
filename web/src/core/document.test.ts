@@ -19,6 +19,7 @@ import {
   duplicatePath,
   serializeSvg,
   setPathsOffsets,
+  setPathsGroupHierarchy,
   translatePath,
   updateLayer,
   updatePath
@@ -241,6 +242,35 @@ describe("InkVector document foundation", () => {
     expect(getPathGroupIds(fullyUngrouped, a)).toEqual([]);
     expect(getPathGroupIds(fullyUngrouped, b)).toEqual([]);
     expect(getPathGroupIds(fullyUngrouped, c)).toEqual([]);
+  });
+
+  it("reassigns every level of a duplicated group hierarchy independently", () => {
+    const document = createDocument();
+    document.layers[0].paths.push(
+      {
+        id: "path-a", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none",
+        parentGroupIds: ["outer"], groupId: "inner"
+      },
+      {
+        id: "path-b", d: "M 1 1", stroke: "#000", strokeWidth: 1, fill: "none",
+        parentGroupIds: ["outer"], groupId: "inner"
+      }
+    );
+    const duplicated = {
+      ...document,
+      layers: document.layers.map((layer) => ({
+        ...layer,
+        paths: [...layer.paths, ...layer.paths.map((path) => ({ ...path, id: `copy-${path.id}` }))]
+      }))
+    };
+    const remapped = setPathsGroupHierarchy(duplicated, [
+      { layerId: "layer-1", pathId: "copy-path-a", groupIds: ["outer-copy", "inner-copy"] },
+      { layerId: "layer-1", pathId: "copy-path-b", groupIds: ["outer-copy", "inner-copy"] }
+    ]);
+    expect(getPathGroupIds(remapped, { layerId: "layer-1", pathId: "copy-path-a" }))
+      .toEqual(["outer-copy", "inner-copy"]);
+    expect(getPathGroupIds(remapped, { layerId: "layer-1", pathId: "path-a" }))
+      .toEqual(["outer", "inner"]);
   });
 
   it("serializes nested group ancestry as nested SVG group elements", () => {
