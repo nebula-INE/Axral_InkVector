@@ -5,6 +5,10 @@ import {
   createLayer,
   alignPaths,
   duplicatePath,
+  expandGroupedPathReferences,
+  getPathGroupId,
+  groupPaths,
+  ungroupPaths,
   getPathAlignmentDeltas,
   getPathsIntersectingBounds,
   moveLayer,
@@ -90,12 +94,42 @@ export default function App() {
     return { x: left, y: top, width: right - left, height: bottom - top };
   }
 
+  function expandSelection(items: SelectedObject[]): SelectedObject[] {
+    if (items.length === 0) return [];
+    const references = expandGroupedPathReferences(document, items);
+    const known = new Map(items.map((item) => [
+      `${item.layerId}:${item.pathId}`, item
+    ]));
+    const elements = Array.from(svgRef.current?.querySelectorAll<SVGPathElement>("path[data-path-id]") ?? []);
+    return references.flatMap((reference) => {
+      const key = `${reference.layerId}:${reference.pathId}`;
+      const existing = known.get(key);
+      if (existing) return [existing];
+      const layer = document.layers.find((candidate) => candidate.id === reference.layerId);
+      const path = layer?.paths.find((candidate) => candidate.id === reference.pathId);
+      const element = elements.find((candidate) =>
+        candidate.dataset.layerId === reference.layerId && candidate.dataset.pathId === reference.pathId
+      );
+      if (!layer || !path || !element) return [];
+      const box = element.getBBox();
+      return [{
+        layerId: reference.layerId,
+        pathId: reference.pathId,
+        x: box.x + (path.offsetX ?? 0),
+        y: box.y + (path.offsetY ?? 0),
+        width: box.width,
+        height: box.height
+      }];
+    });
+  }
+
   function applySelection(items: SelectedObject[]) {
-    setSelectedObjects(items);
-    const primary = items[items.length - 1];
+    const normalized = expandSelection(items);
+    setSelectedObjects(normalized);
+    const primary = normalized[normalized.length - 1];
     setSelectedPathId(primary?.pathId ?? null);
     setSelectedLayerId(primary?.layerId ?? null);
-    setSelectionBounds(boundsForSelection(items));
+    setSelectionBounds(boundsForSelection(normalized));
   }
 
   function clearSelection() {
@@ -123,6 +157,33 @@ export default function App() {
       (next, item) => removePath(next, item.layerId, item.pathId), current
     ));
     clearSelection();
+  }
+
+  function canGroupSelection(): boolean {
+    if (selectedObjects.length < 2) return false;
+    const layerIds = new Set(selectedObjects.map((item) => item.layerId));
+    if (layerIds.size !== 1) return false;
+    const layer = document.layers.find((candidate) => candidate.id === selectedObjects[0].layerId);
+    return Boolean(layer && !layer.locked && selectedObjects.every((item) =>
+      layer.paths.some((path) => path.id === item.pathId)
+    ));
+  }
+
+  function hasGroupedSelection(): boolean {
+    return selectedObjects.some((item) => getPathGroupId(document, item) !== null);
+  }
+
+  function groupSelection() {
+    if (!canGroupSelection()) return;
+    const groupId = crypto.randomUUID();
+    commitDocument((current) => groupPaths(current, selectedObjects, groupId));
+    applySelection(selectedObjects);
+  }
+
+  function ungroupSelection() {
+    if (!hasGroupedSelection()) return;
+    commitDocument((current) => ungroupPaths(current, selectedObjects));
+    applySelection(selectedObjects);
   }
 
   function alignSelection(alignment: PathAlignment) {
@@ -250,14 +311,17 @@ export default function App() {
         layerId, pathId, x: box.x + offsetX, y: box.y + offsetY,
         width: box.width, height: box.height
       };
-      const alreadySelected = selectedObjects.some((item) => item.layerId === layerId && item.pathId === pathId);
+      const groupReferences = expandGroupedPathReferences(document, [{ layerId, pathId }]);
+      const groupKeys = new Set(groupReferences.map((item) => `${item.layerId}:${item.pathId}`));
+      const groupHits = expandSelection([hit]);
+      const alreadySelected = selectedObjects.some((item) => groupKeys.has(`${item.layerId}:${item.pathId}`));
       const additive = event.shiftKey || event.metaKey || event.ctrlKey;
       const deselecting = additive && alreadySelected;
       const nextSelection = additive
         ? alreadySelected
-          ? selectedObjects.filter((item) => item.layerId !== layerId || item.pathId !== pathId)
-          : [...selectedObjects, hit]
-        : alreadySelected ? selectedObjects : [hit];
+          ? selectedObjects.filter((item) => !groupKeys.has(`${item.layerId}:${item.pathId}`))
+          : [...selectedObjects, ...groupHits]
+        : alreadySelected ? selectedObjects : groupHits;
       applySelection(nextSelection);
       setActiveLayerId(layerId);
       dragging.current = null;
@@ -452,8 +516,10 @@ export default function App() {
       const height = Number.parseFloat(root.getAttribute("height") ?? "") || document.height;
       const paths = Array.from(root.querySelectorAll("path")).map((element) => {
         const translation = (element.getAttribute("transform") ?? "").match(/translate\(\s*(-?[\d.]+)(?:[,\s]+(-?[\d.]+))?\s*\)/);
+        const importedGroupId = element.closest("g[data-inkvector-group]")?.getAttribute("data-inkvector-group")?.trim();
         return {
           id: crypto.randomUUID(),
+          ...(importedGroupId && importedGroupId.length <= 256 ? { groupId: importedGroupId } : {}),
           d: element.getAttribute("d") ?? "",
           stroke: element.getAttribute("stroke") ?? "#20242d",
           strokeWidth: Number.parseFloat(element.getAttribute("stroke-width") ?? "2") || 2,
@@ -528,6 +594,13 @@ export default function App() {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") {
         event.preventDefault();
         duplicateSelection();
+        return;
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "g") {
+        event.preventDefault();
+        if (event.shiftKey) ungroupSelection();
+        else groupSelection();
         return;
       }
 
@@ -669,6 +742,8 @@ export default function App() {
               <div className="object-actions">
                 <button className="object-action-button" onClick={duplicateSelection}>複製</button>
                 <button className="object-action-button danger" onClick={deleteSelection}>削除</button>
+                <button className="object-action-button" disabled={!canGroupSelection()} onClick={groupSelection}>グループ化</button>
+                <button className="object-action-button" disabled={!hasGroupedSelection()} onClick={ungroupSelection}>グループ解除</button>
               </div>
               <div className="alignment-grid" role="group" aria-label="複数オブジェクトの整列">
                 <button type="button" title="左揃え" aria-label="左揃え" onClick={() => alignSelection("left")}>⇤</button>
@@ -678,7 +753,7 @@ export default function App() {
                 <button type="button" title="上下中央揃え" aria-label="上下中央揃え" onClick={() => alignSelection("center-vertical")}>↕</button>
                 <button type="button" title="下揃え" aria-label="下揃え" onClick={() => alignSelection("bottom")}>⇣</button>
               </div>
-              <p className="inspector-note">整列は選択オブジェクト全体の外接範囲を基準にします。ロック中のレイヤーは移動しません。</p>
+              <p className="inspector-note">整列は選択オブジェクト全体の外接範囲を基準にします。ロック中のレイヤーは移動しません。グループ化は同一レイヤー内のオブジェクトに対応します（Ctrl / ⌘ + G、解除は Ctrl / ⌘ + Shift + G）。</p>
             </>
           ) : selectedPath ? (
             <>
