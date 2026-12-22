@@ -161,6 +161,9 @@ describe("InkVector document foundation", () => {
     const grouped = groupPaths(document, references, "group-1");
     expect(grouped.layers[0].paths.slice(0, 2).map((path) => path.groupId))
       .toEqual(["group-1", "group-1"]);
+    expect(grouped.layers[0].paths[1]).toMatchObject({
+      d: "M 1 1", stroke: "#f00", strokeWidth: 3, fill: "#fff"
+    });
     expect(getPathGroupId(grouped, references[0])).toBe("group-1");
     expect(expandGroupedPathReferences(grouped, [references[0]])).toEqual(references);
     expect(groupPaths(grouped, references, "group-1")).toBe(grouped);

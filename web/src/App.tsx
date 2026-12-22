@@ -142,9 +142,26 @@ export default function App() {
       return layer && !layer.locked ? [{ ...item, newPathId: crypto.randomUUID() }] : [];
     });
     if (copies.length === 0) return;
-    commitDocument((current) => copies.reduce(
-      (next, copy) => duplicatePath(next, copy.layerId, copy.pathId, copy.newPathId), current
-    ));
+
+    const duplicatedGroups = new Map<string, PathReference[]>();
+    for (const copy of copies) {
+      const groupId = getPathGroupId(document, copy);
+      if (!groupId) continue;
+      const key = JSON.stringify([copy.layerId, groupId]);
+      const references = duplicatedGroups.get(key) ?? [];
+      references.push({ layerId: copy.layerId, pathId: copy.newPathId });
+      duplicatedGroups.set(key, references);
+    }
+
+    commitDocument((current) => {
+      let next = copies.reduce(
+        (updated, copy) => duplicatePath(updated, copy.layerId, copy.pathId, copy.newPathId), current
+      );
+      for (const references of duplicatedGroups.values()) {
+        if (references.length > 1) next = groupPaths(next, references, crypto.randomUUID());
+      }
+      return next;
+    });
     applySelection(copies.map((copy) => ({
       layerId: copy.layerId, pathId: copy.newPathId,
       x: copy.x + 12, y: copy.y + 12, width: copy.width, height: copy.height
