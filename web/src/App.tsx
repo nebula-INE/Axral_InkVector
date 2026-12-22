@@ -19,6 +19,7 @@ import {
   removePath,
   serializeSvg,
   setPathsOffsets,
+  setPathsGroupHierarchy,
   updateLayer,
   updatePath,
   type VectorDocument,
@@ -145,29 +146,25 @@ export default function App() {
     });
     if (copies.length === 0) return;
 
-    const duplicatedGroups = new Map<string, { depth: number; references: PathReference[] }>();
+    const duplicatedGroupIds = new Map<string, string>();
     for (const copy of copies) {
-      const ancestry = getPathGroupIds(document, copy);
-      ancestry.forEach((groupId, depth) => {
-        const key = JSON.stringify([copy.layerId, depth, groupId]);
-        const entry = duplicatedGroups.get(key) ?? { depth, references: [] };
-        entry.references.push({ layerId: copy.layerId, pathId: copy.newPathId });
-        duplicatedGroups.set(key, entry);
-      });
+      for (const groupId of getPathGroupIds(document, copy)) {
+        const key = JSON.stringify([copy.layerId, groupId]);
+        if (!duplicatedGroupIds.has(key)) duplicatedGroupIds.set(key, crypto.randomUUID());
+      }
     }
 
     commitDocument((current) => {
-      let next = copies.reduce(
+      const duplicated = copies.reduce(
         (updated, copy) => duplicatePath(updated, copy.layerId, copy.pathId, copy.newPathId), current
       );
-      // Recreate child groups first, then wrap them in independently identified parents.
-      const groups = [...duplicatedGroups.values()].sort((left, right) => right.depth - left.depth);
-      for (const group of groups) {
-        if (group.references.length > 1) {
-          next = groupPaths(next, group.references, crypto.randomUUID());
-        }
-      }
-      return next;
+      return setPathsGroupHierarchy(duplicated, copies.map((copy) => ({
+        layerId: copy.layerId,
+        pathId: copy.newPathId,
+        groupIds: getPathGroupIds(document, copy).map((groupId) =>
+          duplicatedGroupIds.get(JSON.stringify([copy.layerId, groupId])) ?? groupId
+        )
+      })));
     });
     applySelection(copies.map((copy) => ({
       layerId: copy.layerId, pathId: copy.newPathId,
