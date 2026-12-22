@@ -8,6 +8,7 @@ import {
   getPathsIntersectingBounds,
   expandGroupedPathReferences,
   getPathGroupId,
+  getPathGroupIds,
   groupPaths,
   ungroupPaths,
   moveLayer,
@@ -210,6 +211,57 @@ describe("InkVector document foundation", () => {
       { layerId: "layer-1", pathId: "path-a" },
       { layerId: "layer-1", pathId: "missing" }
     ], "missing")).toBe(document);
+  });
+
+  it("supports nested groups, selects descendants, and ungroups one hierarchy level at a time", () => {
+    const document = createDocument();
+    document.layers[0].paths.push(
+      { id: "path-a", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none" },
+      { id: "path-b", d: "M 1 1", stroke: "#000", strokeWidth: 1, fill: "none" },
+      { id: "path-c", d: "M 2 2", stroke: "#000", strokeWidth: 1, fill: "none" }
+    );
+    const a = { layerId: "layer-1", pathId: "path-a" };
+    const b = { layerId: "layer-1", pathId: "path-b" };
+    const c = { layerId: "layer-1", pathId: "path-c" };
+    const child = groupPaths(document, [a, b], "child-group");
+    const nested = groupPaths(child, [a, b, c], "outer-group");
+
+    expect(getPathGroupIds(nested, a)).toEqual(["outer-group", "child-group"]);
+    expect(getPathGroupIds(nested, c)).toEqual(["outer-group"]);
+    expect(getPathGroupId(nested, a)).toBe("child-group");
+    expect(expandGroupedPathReferences(nested, [a])).toEqual([a, b]);
+    expect(expandGroupedPathReferences(nested, [c])).toEqual([a, b, c]);
+
+    const childUngrouped = ungroupPaths(nested, [a]);
+    expect(getPathGroupIds(childUngrouped, a)).toEqual(["outer-group"]);
+    expect(getPathGroupIds(childUngrouped, b)).toEqual(["outer-group"]);
+    expect(getPathGroupIds(childUngrouped, c)).toEqual(["outer-group"]);
+
+    const fullyUngrouped = ungroupPaths(childUngrouped, [c]);
+    expect(getPathGroupIds(fullyUngrouped, a)).toEqual([]);
+    expect(getPathGroupIds(fullyUngrouped, b)).toEqual([]);
+    expect(getPathGroupIds(fullyUngrouped, c)).toEqual([]);
+  });
+
+  it("serializes nested group ancestry as nested SVG group elements", () => {
+    const document = createDocument();
+    document.layers[0].paths.push(
+      {
+        id: "path-a", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none",
+        parentGroupIds: ["outer-group"], groupId: "inner-group"
+      },
+      {
+        id: "path-b", d: "M 1 1", stroke: "#000", strokeWidth: 1, fill: "none",
+        groupId: "outer-group"
+      }
+    );
+    const svg = serializeSvg(document);
+    const outerIndex = svg.indexOf('<g data-inkvector-group="outer-group">');
+    const innerIndex = svg.indexOf('<g data-inkvector-group="inner-group">');
+    expect(outerIndex).toBeGreaterThan(-1);
+    expect(innerIndex).toBeGreaterThan(outerIndex);
+    expect(svg.match(/<g data-inkvector-group=/g)).toHaveLength(2);
+    expect(svg.split("</g>").length - 1).toBe(2);
   });
 
   it("serializes grouped paths as SVG group elements and preserves each path style", () => {
