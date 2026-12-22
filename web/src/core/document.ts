@@ -267,10 +267,35 @@ export function ungroupPaths(
   document: VectorDocument,
   references: readonly PathReference[]
 ): VectorDocument {
-  const groupKeys = new Set(references.flatMap((reference) => {
-    const groupId = getPathGroupId(document, reference);
-    return groupId === null ? [] : [JSON.stringify([reference.layerId, groupId])];
-  }));
+  const unique = new Map(references.map((reference) => [
+    JSON.stringify([reference.layerId, reference.pathId]), reference
+  ]));
+  const byLayer = new Map<string, PathReference[]>();
+  for (const reference of unique.values()) {
+    const layerReferences = byLayer.get(reference.layerId) ?? [];
+    layerReferences.push(reference);
+    byLayer.set(reference.layerId, layerReferences);
+  }
+
+  // Prefer the deepest group shared by the whole selection. This removes only the
+  // selected outer group when a selection contains nested child-group members.
+  const groupKeys = new Set<string>();
+  for (const [layerId, layerReferences] of byLayer) {
+    const ancestries = layerReferences.map((reference) => getPathGroupIds(document, reference));
+    const first = ancestries[0] ?? [];
+    const common = first.filter((groupId, index) =>
+      ancestries.every((ancestry) => ancestry[index] === groupId)
+    );
+    if (common.length > 0) {
+      groupKeys.add(JSON.stringify([layerId, common[common.length - 1]]));
+      continue;
+    }
+    // Multiple unrelated selected groups can still be ungrouped together.
+    for (const reference of layerReferences) {
+      const groupId = getPathGroupId(document, reference);
+      if (groupId !== null) groupKeys.add(JSON.stringify([layerId, groupId]));
+    }
+  }
   if (groupKeys.size === 0) return document;
 
   let changed = false;
