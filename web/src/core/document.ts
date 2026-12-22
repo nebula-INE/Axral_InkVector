@@ -6,6 +6,9 @@ export interface VectorPath {
   fill: string;
   offsetX?: number;
   offsetY?: number;
+  /** Parent groups, ordered from the outermost group to the immediate parent. */
+  parentGroupIds?: string[];
+  /** The innermost group; kept for compatibility with documents created before nested groups. */
   groupId?: string;
 }
 
@@ -169,18 +172,34 @@ export interface PathReference {
   pathId: string;
 }
 
-export function getPathGroupId(document: VectorDocument, reference: PathReference): string | null {
-  const path = document.layers.find((layer) => layer.id === reference.layerId)
-    ?.paths.find((item) => item.id === reference.pathId);
-  return typeof path?.groupId === "string" && path.groupId.trim().length > 0
+function groupIdsFromPath(path: VectorPath | undefined): string[] {
+  if (!path) return [];
+  const parents = Array.isArray(path.parentGroupIds)
+    ? path.parentGroupIds.filter((id) => typeof id === "string" && id.trim().length > 0)
+    : [];
+  const leaf = typeof path.groupId === "string" && path.groupId.trim().length > 0
     ? path.groupId
     : null;
+  if (leaf && parents[parents.length - 1] !== leaf) return [...parents, leaf];
+  return parents;
+}
+
+export function getPathGroupIds(document: VectorDocument, reference: PathReference): string[] {
+  const path = document.layers.find((layer) => layer.id === reference.layerId)
+    ?.paths.find((item) => item.id === reference.pathId);
+  return groupIdsFromPath(path);
+}
+
+export function getPathGroupId(document: VectorDocument, reference: PathReference): string | null {
+  return getPathGroupIds(document, reference).at(-1) ?? null;
 }
 
 export function expandGroupedPathReferences(
   document: VectorDocument,
   references: readonly PathReference[]
 ): PathReference[] {
+  // A path selects its innermost group. Matching the ID anywhere in a candidate's
+  // ancestry also includes descendants when the clicked path belongs to a parent group.
   const groupKeys = new Set(references.flatMap((reference) => {
     const groupId = getPathGroupId(document, reference);
     return groupId === null ? [] : [JSON.stringify([reference.layerId, groupId])];
@@ -191,7 +210,10 @@ export function expandGroupedPathReferences(
   }
   for (const layer of document.layers) {
     for (const path of layer.paths) {
-      if (path.groupId && groupKeys.has(JSON.stringify([layer.id, path.groupId]))) {
+      const belongsToSelectedGroup = groupIdsFromPath(path).some((groupId) =>
+        groupKeys.has(JSON.stringify([layer.id, groupId]))
+      );
+      if (belongsToSelectedGroup) {
         expanded.set(JSON.stringify([layer.id, path.id]), { layerId: layer.id, pathId: path.id });
       }
     }
@@ -209,8 +231,10 @@ export function groupPaths(
   ]));
   const selected = [...unique.values()];
   const normalizedGroupId = groupId.trim();
-  if (selected.length < 2 || !normalizedGroupId ||
-      document.layers.some((layer) => layer.paths.some((path) => path.groupId === normalizedGroupId))) {
+  const existingGroupIds = document.layers.flatMap((layer) =>
+    layer.paths.flatMap((path) => groupIdsFromPath(path))
+  );
+  if (selected.length < 2 || !normalizedGroupId || existingGroupIds.includes(normalizedGroupId)) {
     return document;
   }
 
@@ -226,9 +250,15 @@ export function groupPaths(
   return {
     ...document,
     layers: document.layers.map((item) => item.id === layerId
-      ? { ...item, paths: item.paths.map((path) =>
-        pathIds.has(path.id) ? { ...path, groupId: normalizedGroupId } : path
-      ) }
+      ? { ...item, paths: item.paths.map((path) => {
+        if (!pathIds.has(path.id)) return path;
+        const ancestry = [normalizedGroupId, ...groupIdsFromPath(path)];
+        return {
+          ...path,
+          parentGroupIds: ancestry.slice(0, -1),
+          groupId: ancestry[ancestry.length - 1]
+        };
+      }) }
       : item)
   };
 }
@@ -248,9 +278,20 @@ export function ungroupPaths(
     if (layer.locked) return layer;
     let layerChanged = false;
     const paths = layer.paths.map((path) => {
-      if (!path.groupId || !groupKeys.has(JSON.stringify([layer.id, path.groupId]))) return path;
+      const ancestry = groupIdsFromPath(path);
+      const remaining = ancestry.filter((groupId) =>
+        !groupKeys.has(JSON.stringify([layer.id, groupId]))
+      );
+      if (remaining.length === ancestry.length) return path;
       const ungrouped = { ...path };
-      delete ungrouped.groupId;
+      if (remaining.length > 0) {
+        ungrouped.groupId = remaining[remaining.length - 1];
+        if (remaining.length > 1) ungrouped.parentGroupIds = remaining.slice(0, -1);
+        else delete ungrouped.parentGroupIds;
+      } else {
+        delete ungrouped.groupId;
+        delete ungrouped.parentGroupIds;
+      }
       changed = true;
       layerChanged = true;
       return ungrouped;
@@ -440,34 +481,39 @@ export function pathDataForShape(
 }
 
 export function serializeSvg(document: VectorDocument): string {
-  const paths = document.layers
-    .filter((layer) => layer.visible)
-    .flatMap((layer) => {
-      const markup: string[] = [];
-      const renderPath = (path: VectorPath) =>
-        `<path d="${escapeAttribute(path.d)}" stroke="${escapeAttribute(path.stroke)}" stroke-width="${path.strokeWidth}" fill="${escapeAttribute(path.fill)}" opacity="${layer.opacity}"${(path.offsetX ?? 0) !== 0 || (path.offsetY ?? 0) !== 0 ? ` transform="translate(${path.offsetX ?? 0} ${path.offsetY ?? 0})"` : ""}/>`;
-      let index = 0;
-      while (index < layer.paths.length) {
-        const path = layer.paths[index];
-        if (!path.groupId) {
-          markup.push(renderPath(path));
-          index += 1;
-          continue;
-        }
-        const groupId = path.groupId;
-        const members: string[] = [];
-        while (index < layer.paths.length && layer.paths[index].groupId === groupId) {
-          members.push(renderPath(layer.paths[index]));
-          index += 1;
-        }
-        markup.push(`<g data-inkvector-group="${escapeAttribute(groupId)}">\n      ${members.join("\n      ")}\n    </g>`);
+  const layers = document.layers.filter((layer) => layer.visible);
+  const markup = layers.flatMap((layer) => {
+    const output: string[] = [];
+    const openGroups: string[] = [];
+    const renderPath = (path: VectorPath) =>
+      `<path d="${escapeAttribute(path.d)}" stroke="${escapeAttribute(path.stroke)}" stroke-width="${path.strokeWidth}" fill="${escapeAttribute(path.fill)}" opacity="${layer.opacity}"${(path.offsetX ?? 0) !== 0 || (path.offsetY ?? 0) !== 0 ? ` transform="translate(${path.offsetX ?? 0} ${path.offsetY ?? 0})"` : ""}/>`;
+
+    for (const path of layer.paths) {
+      const nextGroups = groupIdsFromPath(path);
+      let common = 0;
+      while (common < openGroups.length && common < nextGroups.length &&
+          openGroups[common] === nextGroups[common]) common += 1;
+      while (openGroups.length > common) {
+        openGroups.pop();
+        output.push("</g>");
       }
-      return markup;
-    }).join("\n  ");
+      for (let index = common; index < nextGroups.length; index += 1) {
+        const groupId = nextGroups[index];
+        output.push(`<g data-inkvector-group="${escapeAttribute(groupId)}">`);
+        openGroups.push(groupId);
+      }
+      output.push(renderPath(path));
+    }
+    while (openGroups.length > 0) {
+      openGroups.pop();
+      output.push("</g>");
+    }
+    return output;
+  }).join("\n  ");
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkvector="https://axral.com/inkvector" width="${document.width}" height="${document.height}" viewBox="0 0 ${document.width} ${document.height}" inkvector:version="${document.version}">`,
-    `  ${paths}`,
+    `  ${markup}`,
     "</svg>"
   ].join("\n");
 }
