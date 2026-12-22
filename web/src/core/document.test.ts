@@ -5,6 +5,7 @@ import {
   createDocument,
   createLayer,
   getPathAlignmentDeltas,
+  getPathsIntersectingBounds,
   moveLayer,
   pathDataFromPoints,
   pathDataForShape,
@@ -193,6 +194,21 @@ describe("InkVector document foundation", () => {
     expect(moved.layers[0].paths.map((path) => [path.offsetX, path.offsetY]))
       .toEqual([[10, 5], [20, 15]]);
     expect(moved.layers[1].paths[0].offsetX).toBeUndefined();
+  });
+
+  it("selects every object whose bounds intersect a marquee, including reverse drags", () => {
+    const paths = [
+      { layerId: "layer-1", pathId: "inside", x: 10, y: 10, width: 20, height: 20 },
+      { layerId: "layer-2", pathId: "overlap", x: 28, y: 18, width: 20, height: 12 },
+      { layerId: "layer-1", pathId: "outside", x: 60, y: 60, width: 10, height: 10 },
+      { layerId: "layer-1", pathId: "invalid", x: Number.NaN, y: 0, width: 5, height: 5 }
+    ];
+
+    expect(getPathsIntersectingBounds(paths, { x: 40, y: 40, width: -40, height: -40 })
+      .map((path) => path.pathId)).toEqual(["inside", "overlap"]);
+    expect(getPathsIntersectingBounds(paths, { x: 10, y: 10, width: 0, height: 0 })
+      .map((path) => path.pathId)).toEqual(["inside"]);
+    expect(getPathsIntersectingBounds(paths, { x: 0, y: 0, width: Number.NaN, height: 10 })).toEqual([]);
   });
 
   it("aligns multiple object bounds horizontally and vertically", () => {
