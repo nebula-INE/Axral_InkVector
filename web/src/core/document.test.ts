@@ -6,6 +6,10 @@ import {
   createLayer,
   getPathAlignmentDeltas,
   getPathsIntersectingBounds,
+  expandGroupedPathReferences,
+  getPathGroupId,
+  groupPaths,
+  ungroupPaths,
   moveLayer,
   pathDataFromPoints,
   pathDataForShape,
@@ -141,6 +145,85 @@ describe("InkVector document foundation", () => {
     expect(pathDataForShape("rectangle", start, { x: 20, y: 90 })).toBe("");
     expect(pathDataForShape("ellipse", start, start)).toBe("");
     expect(pathDataForShape("line", start, start)).toBe("");
+  });
+
+  it("groups selected paths, expands group selection, and ungroups every member", () => {
+    const document = createDocument();
+    document.layers[0].paths.push(
+      { id: "path-a", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none" },
+      { id: "path-b", d: "M 1 1", stroke: "#f00", strokeWidth: 3, fill: "#fff" },
+      { id: "path-c", d: "M 2 2", stroke: "#00f", strokeWidth: 2, fill: "none" }
+    );
+    const references = [
+      { layerId: "layer-1", pathId: "path-a" },
+      { layerId: "layer-1", pathId: "path-b" }
+    ];
+    const grouped = groupPaths(document, references, "group-1");
+    expect(grouped.layers[0].paths.slice(0, 2).map((path) => path.groupId))
+      .toEqual(["group-1", "group-1"]);
+    expect(grouped.layers[0].paths[1]).toMatchObject({
+      d: "M 1 1", stroke: "#f00", strokeWidth: 3, fill: "#fff"
+    });
+    expect(getPathGroupId(grouped, references[0])).toBe("group-1");
+    expect(expandGroupedPathReferences(grouped, [references[0]])).toEqual(references);
+    expect(groupPaths(grouped, references, "group-1")).toBe(grouped);
+
+    const ungrouped = ungroupPaths(grouped, [references[0]]);
+    expect(ungrouped.layers[0].paths.slice(0, 2).every((path) => path.groupId === undefined)).toBe(true);
+    expect(ungrouped.layers[0].paths[2].groupId).toBeUndefined();
+    expect(ungroupPaths(ungrouped, references)).toBe(ungrouped);
+
+    const secondLayer = createLayer("layer-2", "別レイヤー");
+    secondLayer.paths.push({
+      id: "path-other", d: "M 5 5", stroke: "#000", strokeWidth: 1, fill: "none", groupId: "group-1"
+    });
+    const separateGroups = { ...grouped, layers: [...grouped.layers, secondLayer] };
+    expect(expandGroupedPathReferences(separateGroups, [references[0]])).toEqual(references);
+
+    const locked = {
+      ...grouped,
+      layers: grouped.layers.map((layer) => ({ ...layer, locked: true }))
+    };
+    expect(ungroupPaths(locked, [references[0]])).toBe(locked);
+  });
+
+  it("rejects groups spanning layers or containing locked or missing paths", () => {
+    const document = createDocument();
+    document.layers[0].paths.push(
+      { id: "path-a", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none" },
+      { id: "path-b", d: "M 1 1", stroke: "#000", strokeWidth: 1, fill: "none" }
+    );
+    const otherLayer = createLayer("layer-2", "別レイヤー");
+    otherLayer.paths.push({ id: "path-c", d: "M 2 2", stroke: "#000", strokeWidth: 1, fill: "none" });
+    document.layers.push(otherLayer);
+    expect(groupPaths(document, [
+      { layerId: "layer-1", pathId: "path-a" },
+      { layerId: "layer-2", pathId: "path-c" }
+    ], "cross-layer")).toBe(document);
+    document.layers[0].locked = true;
+    expect(groupPaths(document, [
+      { layerId: "layer-1", pathId: "path-a" },
+      { layerId: "layer-1", pathId: "path-b" }
+    ], "locked")).toBe(document);
+    document.layers[0].locked = false;
+    expect(groupPaths(document, [
+      { layerId: "layer-1", pathId: "path-a" },
+      { layerId: "layer-1", pathId: "missing" }
+    ], "missing")).toBe(document);
+  });
+
+  it("serializes grouped paths as SVG group elements and preserves each path style", () => {
+    const document = createDocument();
+    document.layers[0].paths.push(
+      { id: "path-a", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none", groupId: "group-a" },
+      { id: "path-b", d: "M 1 1", stroke: "#f00", strokeWidth: 3, fill: "#fff", groupId: "group-a" }
+    );
+    const svg = serializeSvg(document);
+    expect(svg).toContain('<g data-inkvector-group="group-a">');
+    expect(svg).toContain('stroke="#000"');
+    expect(svg).toContain('stroke="#f00"');
+    expect(svg).toContain('fill="#fff"');
+    expect(svg).toContain("</g>");
   });
 
   it("serializes visible layer paths as SVG and omits hidden layers", () => {

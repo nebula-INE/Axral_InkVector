@@ -6,6 +6,7 @@ export interface VectorPath {
   fill: string;
   offsetX?: number;
   offsetY?: number;
+  groupId?: string;
 }
 
 export interface VectorLayer {
@@ -166,6 +167,97 @@ export function moveLayer(
 export interface PathReference {
   layerId: string;
   pathId: string;
+}
+
+export function getPathGroupId(document: VectorDocument, reference: PathReference): string | null {
+  const path = document.layers.find((layer) => layer.id === reference.layerId)
+    ?.paths.find((item) => item.id === reference.pathId);
+  return typeof path?.groupId === "string" && path.groupId.trim().length > 0
+    ? path.groupId
+    : null;
+}
+
+export function expandGroupedPathReferences(
+  document: VectorDocument,
+  references: readonly PathReference[]
+): PathReference[] {
+  const groupKeys = new Set(references.flatMap((reference) => {
+    const groupId = getPathGroupId(document, reference);
+    return groupId === null ? [] : [JSON.stringify([reference.layerId, groupId])];
+  }));
+  const expanded = new Map<string, PathReference>();
+  for (const reference of references) {
+    expanded.set(JSON.stringify([reference.layerId, reference.pathId]), reference);
+  }
+  for (const layer of document.layers) {
+    for (const path of layer.paths) {
+      if (path.groupId && groupKeys.has(JSON.stringify([layer.id, path.groupId]))) {
+        expanded.set(JSON.stringify([layer.id, path.id]), { layerId: layer.id, pathId: path.id });
+      }
+    }
+  }
+  return [...expanded.values()];
+}
+
+export function groupPaths(
+  document: VectorDocument,
+  references: readonly PathReference[],
+  groupId: string
+): VectorDocument {
+  const unique = new Map(references.map((reference) => [
+    JSON.stringify([reference.layerId, reference.pathId]), reference
+  ]));
+  const selected = [...unique.values()];
+  const normalizedGroupId = groupId.trim();
+  if (selected.length < 2 || !normalizedGroupId ||
+      document.layers.some((layer) => layer.paths.some((path) => path.groupId === normalizedGroupId))) {
+    return document;
+  }
+
+  const layerIds = new Set(selected.map((reference) => reference.layerId));
+  if (layerIds.size !== 1) return document;
+  const layerId = selected[0].layerId;
+  const layer = document.layers.find((item) => item.id === layerId);
+  if (!layer || layer.locked || selected.some((reference) =>
+    !layer.paths.some((path) => path.id === reference.pathId)
+  )) return document;
+
+  const pathIds = new Set(selected.map((reference) => reference.pathId));
+  return {
+    ...document,
+    layers: document.layers.map((item) => item.id === layerId
+      ? { ...item, paths: item.paths.map((path) =>
+        pathIds.has(path.id) ? { ...path, groupId: normalizedGroupId } : path
+      ) }
+      : item)
+  };
+}
+
+export function ungroupPaths(
+  document: VectorDocument,
+  references: readonly PathReference[]
+): VectorDocument {
+  const groupKeys = new Set(references.flatMap((reference) => {
+    const groupId = getPathGroupId(document, reference);
+    return groupId === null ? [] : [JSON.stringify([reference.layerId, groupId])];
+  }));
+  if (groupKeys.size === 0) return document;
+
+  let changed = false;
+  const layers = document.layers.map((layer) => {
+    if (layer.locked) return layer;
+    let layerChanged = false;
+    const paths = layer.paths.map((path) => {
+      if (!path.groupId || !groupKeys.has(JSON.stringify([layer.id, path.groupId]))) return path;
+      const ungrouped = { ...path };
+      delete ungrouped.groupId;
+      changed = true;
+      layerChanged = true;
+      return ungrouped;
+    });
+    return layerChanged ? { ...layer, paths } : layer;
+  });
+  return changed ? { ...document, layers } : document;
 }
 
 export interface PathBounds extends PathReference {
@@ -350,9 +442,28 @@ export function pathDataForShape(
 export function serializeSvg(document: VectorDocument): string {
   const paths = document.layers
     .filter((layer) => layer.visible)
-    .flatMap((layer) => layer.paths.map((path) =>
-      `<path d="${escapeAttribute(path.d)}" stroke="${escapeAttribute(path.stroke)}" stroke-width="${path.strokeWidth}" fill="${escapeAttribute(path.fill)}" opacity="${layer.opacity}"${(path.offsetX ?? 0) !== 0 || (path.offsetY ?? 0) !== 0 ? ` transform="translate(${path.offsetX ?? 0} ${path.offsetY ?? 0})"` : ""}/>`
-    )).join("\n  ");
+    .flatMap((layer) => {
+      const markup: string[] = [];
+      const renderPath = (path: VectorPath) =>
+        `<path d="${escapeAttribute(path.d)}" stroke="${escapeAttribute(path.stroke)}" stroke-width="${path.strokeWidth}" fill="${escapeAttribute(path.fill)}" opacity="${layer.opacity}"${(path.offsetX ?? 0) !== 0 || (path.offsetY ?? 0) !== 0 ? ` transform="translate(${path.offsetX ?? 0} ${path.offsetY ?? 0})"` : ""}/>`;
+      let index = 0;
+      while (index < layer.paths.length) {
+        const path = layer.paths[index];
+        if (!path.groupId) {
+          markup.push(renderPath(path));
+          index += 1;
+          continue;
+        }
+        const groupId = path.groupId;
+        const members: string[] = [];
+        while (index < layer.paths.length && layer.paths[index].groupId === groupId) {
+          members.push(renderPath(layer.paths[index]));
+          index += 1;
+        }
+        markup.push(`<g data-inkvector-group="${escapeAttribute(groupId)}">\n      ${members.join("\n      ")}\n    </g>`);
+      }
+      return markup;
+    }).join("\n  ");
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkvector="https://axral.com/inkvector" width="${document.width}" height="${document.height}" viewBox="0 0 ${document.width} ${document.height}" inkvector:version="${document.version}">`,
