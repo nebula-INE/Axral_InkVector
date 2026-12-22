@@ -301,6 +301,45 @@ export function ungroupPaths(
   return changed ? { ...document, layers } : document;
 }
 
+export interface PathGroupHierarchyUpdate extends PathReference {
+  groupIds: readonly string[];
+}
+
+/** Replaces group ancestry on existing paths, used to give duplicated groups independent IDs. */
+export function setPathsGroupHierarchy(
+  document: VectorDocument,
+  updates: readonly PathGroupHierarchyUpdate[]
+): VectorDocument {
+  if (updates.length === 0) return document;
+  const updateMap = new Map(updates.map((update) => [
+    JSON.stringify([update.layerId, update.pathId]),
+    update.groupIds.filter((id) => typeof id === "string" && id.trim().length > 0)
+  ]));
+  let changed = false;
+  const layers = document.layers.map((layer) => {
+    if (layer.locked) return layer;
+    let layerChanged = false;
+    const paths = layer.paths.map((path) => {
+      const groupIds = updateMap.get(JSON.stringify([layer.id, path.id]));
+      if (!groupIds) return path;
+      const updated = { ...path };
+      if (groupIds.length > 0) {
+        updated.groupId = groupIds[groupIds.length - 1];
+        if (groupIds.length > 1) updated.parentGroupIds = groupIds.slice(0, -1);
+        else delete updated.parentGroupIds;
+      } else {
+        delete updated.groupId;
+        delete updated.parentGroupIds;
+      }
+      changed = true;
+      layerChanged = true;
+      return updated;
+    });
+    return layerChanged ? { ...layer, paths } : layer;
+  });
+  return changed ? { ...document, layers } : document;
+}
+
 export interface PathBounds extends PathReference {
   x: number;
   y: number;
