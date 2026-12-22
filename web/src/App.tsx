@@ -24,8 +24,7 @@ import {
   updatePath,
   type VectorDocument,
   type PathAlignment,
-  type PathBounds,
-  type PathReference
+  type PathBounds
 } from "./core/document";
 import {
   commitDocumentHistory,
