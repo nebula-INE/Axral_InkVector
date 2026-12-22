@@ -181,16 +181,17 @@ export function expandGroupedPathReferences(
   document: VectorDocument,
   references: readonly PathReference[]
 ): PathReference[] {
-  const groupIds = new Set(references
-    .map((reference) => getPathGroupId(document, reference))
-    .filter((groupId): groupId is string => groupId !== null));
+  const groupKeys = new Set(references.flatMap((reference) => {
+    const groupId = getPathGroupId(document, reference);
+    return groupId === null ? [] : [JSON.stringify([reference.layerId, groupId])];
+  }));
   const expanded = new Map<string, PathReference>();
   for (const reference of references) {
     expanded.set(JSON.stringify([reference.layerId, reference.pathId]), reference);
   }
   for (const layer of document.layers) {
     for (const path of layer.paths) {
-      if (path.groupId && groupIds.has(path.groupId)) {
+      if (path.groupId && groupKeys.has(JSON.stringify([layer.id, path.groupId]))) {
         expanded.set(JSON.stringify([layer.id, path.id]), { layerId: layer.id, pathId: path.id });
       }
     }
@@ -236,16 +237,18 @@ export function ungroupPaths(
   document: VectorDocument,
   references: readonly PathReference[]
 ): VectorDocument {
-  const groupIds = new Set(references
-    .map((reference) => getPathGroupId(document, reference))
-    .filter((groupId): groupId is string => groupId !== null));
-  if (groupIds.size === 0) return document;
+  const groupKeys = new Set(references.flatMap((reference) => {
+    const groupId = getPathGroupId(document, reference);
+    return groupId === null ? [] : [JSON.stringify([reference.layerId, groupId])];
+  }));
+  if (groupKeys.size === 0) return document;
 
   let changed = false;
   const layers = document.layers.map((layer) => {
+    if (layer.locked) return layer;
     let layerChanged = false;
     const paths = layer.paths.map((path) => {
-      if (!path.groupId || !groupIds.has(path.groupId)) return path;
+      if (!path.groupId || !groupKeys.has(JSON.stringify([layer.id, path.groupId]))) return path;
       const ungrouped = { ...path };
       delete ungrouped.groupId;
       changed = true;

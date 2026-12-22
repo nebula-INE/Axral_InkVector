@@ -170,7 +170,10 @@ export default function App() {
   }
 
   function hasGroupedSelection(): boolean {
-    return selectedObjects.some((item) => getPathGroupId(document, item) !== null);
+    return selectedObjects.some((item) => {
+      const layer = document.layers.find((candidate) => candidate.id === item.layerId);
+      return Boolean(layer && !layer.locked && getPathGroupId(document, item) !== null);
+    });
   }
 
   function groupSelection() {

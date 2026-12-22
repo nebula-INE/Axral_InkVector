@@ -169,6 +169,19 @@ describe("InkVector document foundation", () => {
     expect(ungrouped.layers[0].paths.slice(0, 2).every((path) => path.groupId === undefined)).toBe(true);
     expect(ungrouped.layers[0].paths[2].groupId).toBeUndefined();
     expect(ungroupPaths(ungrouped, references)).toBe(ungrouped);
+
+    const secondLayer = createLayer("layer-2", "別レイヤー");
+    secondLayer.paths.push({
+      id: "path-other", d: "M 5 5", stroke: "#000", strokeWidth: 1, fill: "none", groupId: "group-1"
+    });
+    const separateGroups = { ...grouped, layers: [...grouped.layers, secondLayer] };
+    expect(expandGroupedPathReferences(separateGroups, [references[0]])).toEqual(references);
+
+    const locked = {
+      ...grouped,
+      layers: grouped.layers.map((layer) => ({ ...layer, locked: true }))
+    };
+    expect(ungroupPaths(locked, [references[0]])).toBe(locked);
   });
 
   it("rejects groups spanning layers or containing locked or missing paths", () => {
