@@ -7,6 +7,7 @@ import {
   duplicatePath,
   expandGroupedPathReferences,
   getPathGroupId,
+  getPathGroupIds,
   groupPaths,
   ungroupPaths,
   getPathAlignmentDeltas,
@@ -18,12 +19,12 @@ import {
   removePath,
   serializeSvg,
   setPathsOffsets,
+  setPathsGroupHierarchy,
   updateLayer,
   updatePath,
   type VectorDocument,
   type PathAlignment,
-  type PathBounds,
-  type PathReference
+  type PathBounds
 } from "./core/document";
 import {
   commitDocumentHistory,
@@ -144,24 +145,25 @@ export default function App() {
     });
     if (copies.length === 0) return;
 
-    const duplicatedGroups = new Map<string, PathReference[]>();
+    const duplicatedGroupIds = new Map<string, string>();
     for (const copy of copies) {
-      const groupId = getPathGroupId(document, copy);
-      if (!groupId) continue;
-      const key = JSON.stringify([copy.layerId, groupId]);
-      const references = duplicatedGroups.get(key) ?? [];
-      references.push({ layerId: copy.layerId, pathId: copy.newPathId });
-      duplicatedGroups.set(key, references);
+      for (const groupId of getPathGroupIds(document, copy)) {
+        const key = JSON.stringify([copy.layerId, groupId]);
+        if (!duplicatedGroupIds.has(key)) duplicatedGroupIds.set(key, crypto.randomUUID());
+      }
     }
 
     commitDocument((current) => {
-      let next = copies.reduce(
+      const duplicated = copies.reduce(
         (updated, copy) => duplicatePath(updated, copy.layerId, copy.pathId, copy.newPathId), current
       );
-      for (const references of duplicatedGroups.values()) {
-        if (references.length > 1) next = groupPaths(next, references, crypto.randomUUID());
-      }
-      return next;
+      return setPathsGroupHierarchy(duplicated, copies.map((copy) => ({
+        layerId: copy.layerId,
+        pathId: copy.newPathId,
+        groupIds: getPathGroupIds(document, copy).map((groupId) =>
+          duplicatedGroupIds.get(JSON.stringify([copy.layerId, groupId])) ?? groupId
+        )
+      })));
     });
     applySelection(copies.map((copy) => ({
       layerId: copy.layerId, pathId: copy.newPathId,
@@ -537,10 +539,22 @@ export default function App() {
       const height = Number.parseFloat(root.getAttribute("height") ?? "") || document.height;
       const paths = Array.from(root.querySelectorAll("path")).map((element) => {
         const translation = (element.getAttribute("transform") ?? "").match(/translate\(\s*(-?[\d.]+)(?:[,\s]+(-?[\d.]+))?\s*\)/);
-        const importedGroupId = element.closest("g[data-inkvector-group]")?.getAttribute("data-inkvector-group")?.trim();
+        const importedGroups: string[] = [];
+        let ancestor = element.parentElement;
+        while (ancestor && ancestor !== root) {
+          if (ancestor.tagName.toLowerCase() === "g") {
+            const groupId = ancestor.getAttribute("data-inkvector-group")?.trim();
+            if (groupId && groupId.length <= 256) importedGroups.push(groupId);
+          }
+          ancestor = ancestor.parentElement;
+        }
+        importedGroups.reverse();
         return {
           id: crypto.randomUUID(),
-          ...(importedGroupId && importedGroupId.length <= 256 ? { groupId: importedGroupId } : {}),
+          ...(importedGroups.length > 0 ? {
+            groupId: importedGroups[importedGroups.length - 1],
+            ...(importedGroups.length > 1 ? { parentGroupIds: importedGroups.slice(0, -1) } : {})
+          } : {}),
           d: element.getAttribute("d") ?? "",
           stroke: element.getAttribute("stroke") ?? "#20242d",
           strokeWidth: Number.parseFloat(element.getAttribute("stroke-width") ?? "2") || 2,
