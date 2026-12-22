@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addLayer,
   alignPaths,
+  buildPathGroupTree,
   createDocument,
   createLayer,
   getPathAlignmentDeltas,
@@ -276,6 +277,33 @@ describe("InkVector document foundation", () => {
       .toEqual(["outer-copy", "inner-copy"]);
     expect(getPathGroupIds(remapped, { layerId: "layer-1", pathId: "path-a" }))
       .toEqual(["outer", "inner"]);
+  });
+
+  it("builds an ordered nested group tree with descendant path counts", () => {
+    const document = createDocument();
+    document.layers[0].paths.push(
+      {
+        id: "path-a", d: "M 0 0", stroke: "#000", strokeWidth: 1, fill: "none",
+        parentGroupIds: ["outer"], groupId: "inner"
+      },
+      {
+        id: "path-b", d: "M 1 1", stroke: "#000", strokeWidth: 1, fill: "none",
+        groupId: "outer"
+      },
+      {
+        id: "path-c", d: "M 2 2", stroke: "#000", strokeWidth: 1, fill: "none",
+        groupId: "separate"
+      }
+    );
+
+    expect(buildPathGroupTree(document.layers[0])).toEqual([
+      {
+        id: "outer",
+        pathIds: ["path-a", "path-b"],
+        children: [{ id: "inner", pathIds: ["path-a"], children: [] }]
+      },
+      { id: "separate", pathIds: ["path-c"], children: [] }
+    ]);
   });
 
   it("serializes nested group ancestry as nested SVG group elements", () => {

@@ -31,3 +31,19 @@
 .selection-group-outline{fill:none;stroke:#b7aaff;stroke-width:1;stroke-dasharray:2 5;vector-effect:non-scaling-stroke;pointer-events:none;opacity:.85}
 
 .marquee-selection{fill:#8b78ff18;stroke:#9f91ff;stroke-width:1.25;stroke-dasharray:5 3;vector-effect:non-scaling-stroke;pointer-events:none}
+
+.group-tree-heading{margin-top:18px;display:flex;align-items:center;justify-content:space-between}
+.group-tree-heading small{font-size:9px;font-weight:500;color:#9297a5}
+.group-tree{display:grid;gap:3px;margin-top:8px}
+.group-tree-node{min-width:0}
+.group-tree-row{display:flex;align-items:center;gap:4px;min-height:29px}
+.group-tree-toggle{width:20px;height:24px;flex:none;border:0;border-radius:4px;background:transparent;color:#a9a0d8;font-size:13px;cursor:pointer}
+.group-tree-toggle:disabled{color:#697080;cursor:default}
+.group-tree-select{display:flex;align-items:center;gap:7px;flex:1;min-width:0;height:27px;padding:0 7px;border:1px solid transparent;border-radius:5px;background:transparent;color:#c6cad4;text-align:left;font-size:10px;cursor:pointer}
+.group-tree-select:hover:not(:disabled),.group-tree-select.selected{background:#353047;border-color:#514b70;color:#e8e4ff}
+.group-tree-select:disabled{opacity:.4;cursor:not-allowed}
+.group-tree-select>span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.group-tree-select small{margin-left:auto;color:#9297a5;font-variant-numeric:tabular-nums}
+.group-tree-icon{color:#a99cff;font-size:12px}
+.group-tree-children{min-width:0}
+.group-tree-empty{margin:4px 0 0}
