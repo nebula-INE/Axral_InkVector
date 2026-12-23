@@ -51,3 +51,7 @@
 
 .node-handle{fill:#fff;stroke:#7867eb;stroke-width:1.8;vector-effect:non-scaling-stroke;cursor:move;pointer-events:all}
 .node-handle:hover,.node-handle.active{fill:#a99cff;stroke:#fff;stroke-width:2.2}
+
+.node-handle-line{stroke:#a7a0ca;stroke-width:1;stroke-dasharray:3 3;vector-effect:non-scaling-stroke;pointer-events:none}
+.node-handle.control-handle{fill:#b8adff;stroke:#5140bd;stroke-width:1.5}
+.node-handle.control-handle:hover{fill:#fff;stroke:#7867eb}
