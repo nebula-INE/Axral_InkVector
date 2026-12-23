@@ -532,9 +532,22 @@ export interface EditablePathAnchor {
   y: number;
 }
 
+export type EditablePathHandleRole = "quadratic-control" | "cubic-control1" | "cubic-control2";
+
+export interface EditablePathHandle {
+  index: number;
+  role: EditablePathHandleRole;
+  x: number;
+  y: number;
+  anchorX: number;
+  anchorY: number;
+}
+
 type EditablePathSegment = {
   command: "M" | "L" | "Q" | "C" | "Z";
   values: number[];
+  startX?: number;
+  startY?: number;
 };
 
 function parseEditablePathSegments(pathData: string): EditablePathSegment[] | null {
@@ -609,7 +622,7 @@ function parseEditablePathSegments(pathData: string): EditablePathSegment[] | nu
       const controlY = values[1] + (relative ? currentY : 0);
       const endX = values[2] + (relative ? currentX : 0);
       const endY = values[3] + (relative ? currentY : 0);
-      segment = { command: "Q", values: [controlX, controlY, endX, endY] };
+      segment = { command: "Q", values: [controlX, controlY, endX, endY], startX: currentX, startY: currentY };
       currentX = endX;
       currentY = endY;
     } else {
@@ -619,7 +632,7 @@ function parseEditablePathSegments(pathData: string): EditablePathSegment[] | nu
       const control2Y = values[3] + (relative ? currentY : 0);
       const endX = values[4] + (relative ? currentX : 0);
       const endY = values[5] + (relative ? currentY : 0);
-      segment = { command: "C", values: [control1X, control1Y, control2X, control2Y, endX, endY] };
+      segment = { command: "C", values: [control1X, control1Y, control2X, control2Y, endX, endY], startX: currentX, startY: currentY };
       currentX = endX;
       currentY = endY;
     }
@@ -703,6 +716,72 @@ export function movePathAnchor(
     segment.values[5] = y;
   }
 
+  return serializeEditablePathSegments(segments);
+}
+
+/** Returns Bézier control points for paths supported by the Reshape tool. */
+export function getEditablePathHandles(pathData: string): EditablePathHandle[] | null {
+  const segments = parseEditablePathSegments(pathData);
+  if (!segments) return null;
+  return segments.flatMap((segment, index) => {
+    if (segment.command === "Q") {
+      return [{
+        index,
+        role: "quadratic-control" as const,
+        x: segment.values[0],
+        y: segment.values[1],
+        anchorX: segment.startX ?? 0,
+        anchorY: segment.startY ?? 0
+      }];
+    }
+    if (segment.command === "C") {
+      return [
+        {
+          index,
+          role: "cubic-control1" as const,
+          x: segment.values[0],
+          y: segment.values[1],
+          anchorX: segment.startX ?? 0,
+          anchorY: segment.startY ?? 0
+        },
+        {
+          index,
+          role: "cubic-control2" as const,
+          x: segment.values[2],
+          y: segment.values[3],
+          anchorX: segment.values[4],
+          anchorY: segment.values[5]
+        }
+      ];
+    }
+    return [];
+  });
+}
+
+/** Moves one Bézier control point without moving its anchor endpoints. */
+export function movePathHandle(
+  pathData: string,
+  segmentIndex: number,
+  role: EditablePathHandleRole,
+  x: number,
+  y: number
+): string | null {
+  if (!Number.isInteger(segmentIndex) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const segments = parseEditablePathSegments(pathData);
+  const segment = segments?.[segmentIndex];
+  if (!segments || !segment) return null;
+  if (role === "quadratic-control" && segment.command === "Q") {
+    segment.values[0] = x;
+    segment.values[1] = y;
+  } else if (role === "cubic-control1" && segment.command === "C") {
+    segment.values[0] = x;
+    segment.values[1] = y;
+  } else if (role === "cubic-control2" && segment.command === "C") {
+    segment.values[2] = x;
+    segment.values[3] = y;
+  } else {
+    return null;
+  }
   return serializeEditablePathSegments(segments);
 }
 
