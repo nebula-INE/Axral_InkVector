@@ -43,6 +43,16 @@ describe("InkVector document foundation", () => {
     ]);
   });
 
+
+  it("keeps explicit move commands as separate subpaths", () => {
+    expect(getEditablePathAnchors("M 0 0 L 10 0 M 20 20 L 30 20")).toEqual([
+      { index: 0, x: 0, y: 0 },
+      { index: 1, x: 10, y: 0 },
+      { index: 2, x: 20, y: 20 },
+      { index: 3, x: 30, y: 20 }
+    ]);
+  });
+
   it("moves an anchor and keeps its incoming quadratic or cubic handle attached", () => {
     expect(movePathAnchor("M 0 0 Q 10 20 20 0 L 30 10", 1, 25, 5))
       .toBe("M 0 0 Q 15 25 25 5 L 30 10");
