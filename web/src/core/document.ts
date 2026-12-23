@@ -727,7 +727,7 @@ export function movePathAnchor(
 export function getEditablePathHandles(pathData: string): EditablePathHandle[] | null {
   const segments = parseEditablePathSegments(pathData);
   if (!segments) return null;
-  return segments.flatMap((segment, index) => {
+  return segments.flatMap<EditablePathHandle>((segment, index) => {
     if (segment.command === "Q") {
       return [{
         index,
