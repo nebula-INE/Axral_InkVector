@@ -524,6 +524,188 @@ export function alignPaths(
   return setPathsOffsets(document, updates);
 }
 
+
+export interface EditablePathAnchor {
+  /** Index of the command segment that owns this anchor. */
+  index: number;
+  x: number;
+  y: number;
+}
+
+type EditablePathSegment = {
+  command: "M" | "L" | "Q" | "C" | "Z";
+  values: number[];
+};
+
+function parseEditablePathSegments(pathData: string): EditablePathSegment[] | null {
+  const tokenPattern = /[a-zA-Z]|[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:e[-+]?\d+)?/gi;
+  const tokens: string[] = [];
+  let previousEnd = 0;
+  for (const match of pathData.matchAll(tokenPattern)) {
+    const gap = pathData.slice(previousEnd, match.index);
+    if (!/^[\s,]*$/.test(gap)) return null;
+    tokens.push(match[0]);
+    previousEnd = (match.index ?? 0) + match[0].length;
+  }
+  if (!/^[\s,]*$/.test(pathData.slice(previousEnd)) || tokens.length === 0) return null;
+
+  const segments: EditablePathSegment[] = [];
+  let tokenIndex = 0;
+  let activeCommand = "";
+  let currentX = 0;
+  let currentY = 0;
+  let subpathX = 0;
+  let subpathY = 0;
+  let hasMove = false;
+
+  while (tokenIndex < tokens.length) {
+    if (/^[a-z]$/i.test(tokens[tokenIndex])) {
+      activeCommand = tokens[tokenIndex];
+      tokenIndex += 1;
+      if (activeCommand.toUpperCase() === "Z") {
+        if (!hasMove) return null;
+        segments.push({ command: "Z", values: [] });
+        currentX = subpathX;
+        currentY = subpathY;
+        activeCommand = "";
+        continue;
+      }
+    }
+    if (!activeCommand) return null;
+
+    const upper = activeCommand.toUpperCase();
+    const relative = activeCommand !== upper;
+    if (!["M", "L", "H", "V", "Q", "C"].includes(upper)) return null;
+    const count = upper === "H" || upper === "V" ? 1
+      : upper === "Q" ? 4 : upper === "C" ? 6 : 2;
+    if (tokenIndex + count > tokens.length ||
+        tokens.slice(tokenIndex, tokenIndex + count).some((token) => /^[a-z]$/i.test(token))) return null;
+    const values = tokens.slice(tokenIndex, tokenIndex + count).map(Number);
+    if (!values.every(Number.isFinite)) return null;
+    tokenIndex += count;
+
+    let segment: EditablePathSegment;
+    if (upper === "M" || upper === "L") {
+      const x = values[0] + (relative ? currentX : 0);
+      const y = values[1] + (relative ? currentY : 0);
+      const command = upper === "M" && !hasMove ? "M" : "L";
+      segment = { command, values: [x, y] };
+      if (command === "M") {
+        subpathX = x;
+        subpathY = y;
+        hasMove = true;
+      }
+      currentX = x;
+      currentY = y;
+      if (upper === "M") activeCommand = relative ? "l" : "L";
+    } else if (upper === "H") {
+      currentX = values[0] + (relative ? currentX : 0);
+      segment = { command: "L", values: [currentX, currentY] };
+    } else if (upper === "V") {
+      currentY = values[0] + (relative ? currentY : 0);
+      segment = { command: "L", values: [currentX, currentY] };
+    } else if (upper === "Q") {
+      const controlX = values[0] + (relative ? currentX : 0);
+      const controlY = values[1] + (relative ? currentY : 0);
+      const endX = values[2] + (relative ? currentX : 0);
+      const endY = values[3] + (relative ? currentY : 0);
+      segment = { command: "Q", values: [controlX, controlY, endX, endY] };
+      currentX = endX;
+      currentY = endY;
+    } else {
+      const control1X = values[0] + (relative ? currentX : 0);
+      const control1Y = values[1] + (relative ? currentY : 0);
+      const control2X = values[2] + (relative ? currentX : 0);
+      const control2Y = values[3] + (relative ? currentY : 0);
+      const endX = values[4] + (relative ? currentX : 0);
+      const endY = values[5] + (relative ? currentY : 0);
+      segment = { command: "C", values: [control1X, control1Y, control2X, control2Y, endX, endY] };
+      currentX = endX;
+      currentY = endY;
+    }
+    segments.push(segment);
+
+    if (tokenIndex < tokens.length && /^[a-z]$/i.test(tokens[tokenIndex])) {
+      // The next loop reads an explicit command.
+    } else if (tokenIndex < tokens.length && !activeCommand) {
+      return null;
+    }
+  }
+
+  return segments.some((segment) => segment.command === "M") ? segments : null;
+}
+
+function serializeEditablePathSegments(segments: readonly EditablePathSegment[]): string {
+  const format = (value: number) => Number(value.toFixed(2)).toString();
+  return segments.map((segment) => segment.command === "Z"
+    ? "Z"
+    : segment.command + " " + segment.values.map(format).join(" ")
+  ).join(" ");
+}
+
+/** Returns editable anchor endpoints for M/L/Q/C paths. Arc and other unsupported commands return null. */
+export function getEditablePathAnchors(pathData: string): EditablePathAnchor[] | null {
+  const segments = parseEditablePathSegments(pathData);
+  if (!segments) return null;
+  return segments.flatMap((segment, index) => {
+    if (segment.command === "M" || segment.command === "L") {
+      return [{ index, x: segment.values[0], y: segment.values[1] }];
+    }
+    if (segment.command === "Q") {
+      return [{ index, x: segment.values[2], y: segment.values[3] }];
+    }
+    if (segment.command === "C") {
+      return [{ index, x: segment.values[4], y: segment.values[5] }];
+    }
+    return [];
+  });
+}
+
+/** Moves one anchor while keeping its adjacent incoming Bézier handle attached to it. */
+export function movePathAnchor(
+  pathData: string,
+  anchorIndex: number,
+  x: number,
+  y: number
+): string | null {
+  if (!Number.isInteger(anchorIndex) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const segments = parseEditablePathSegments(pathData);
+  const segment = segments?.[anchorIndex];
+  if (!segments || !segment || segment.command === "Z") return null;
+
+  const anchor = segment.command === "M" || segment.command === "L"
+    ? { x: segment.values[0], y: segment.values[1] }
+    : segment.command === "Q"
+      ? { x: segment.values[2], y: segment.values[3] }
+      : { x: segment.values[4], y: segment.values[5] };
+  const deltaX = x - anchor.x;
+  const deltaY = y - anchor.y;
+
+  if (segment.command === "M" || segment.command === "L") {
+    segment.values[0] = x;
+    segment.values[1] = y;
+    if (segment.command === "M") {
+      const next = segments.slice(anchorIndex + 1).find((item) => item.command !== "Z");
+      if (next?.command === "Q" || next?.command === "C") {
+        next.values[0] += deltaX;
+        next.values[1] += deltaY;
+      }
+    }
+  } else if (segment.command === "Q") {
+    segment.values[0] += deltaX;
+    segment.values[1] += deltaY;
+    segment.values[2] = x;
+    segment.values[3] = y;
+  } else {
+    segment.values[2] += deltaX;
+    segment.values[3] += deltaY;
+    segment.values[4] = x;
+    segment.values[5] = y;
+  }
+
+  return serializeEditablePathSegments(segments);
+}
+
 export function pathDataFromPoints(points: ReadonlyArray<{ x: number; y: number }>): string {
   if (points.length === 0) return "";
 
