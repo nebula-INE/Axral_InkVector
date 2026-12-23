@@ -602,7 +602,7 @@ function parseEditablePathSegments(pathData: string): EditablePathSegment[] | nu
       const x = values[0] + (relative ? currentX : 0);
       const y = values[1] + (relative ? currentY : 0);
       const command = upper === "M" ? "M" : "L";
-      segment = { command, values: [x, y] };
+      segment = { command, values: [x, y], ...(command === "L" ? { startX: currentX, startY: currentY } : {}) };
       if (command === "M") {
         subpathX = x;
         subpathY = y;
@@ -612,11 +612,15 @@ function parseEditablePathSegments(pathData: string): EditablePathSegment[] | nu
       currentY = y;
       if (upper === "M") activeCommand = relative ? "l" : "L";
     } else if (upper === "H") {
+      const startX = currentX;
+      const startY = currentY;
       currentX = values[0] + (relative ? currentX : 0);
-      segment = { command: "L", values: [currentX, currentY] };
+      segment = { command: "L", values: [currentX, currentY], startX, startY };
     } else if (upper === "V") {
+      const startX = currentX;
+      const startY = currentY;
       currentY = values[0] + (relative ? currentY : 0);
-      segment = { command: "L", values: [currentX, currentY] };
+      segment = { command: "L", values: [currentX, currentY], startX, startY };
     } else if (upper === "Q") {
       const controlX = values[0] + (relative ? currentX : 0);
       const controlY = values[1] + (relative ? currentY : 0);
@@ -782,6 +786,121 @@ export function movePathHandle(
   } else {
     return null;
   }
+  return serializeEditablePathSegments(segments);
+}
+
+
+export interface InsertedPathAnchor {
+  d: string;
+  index: number;
+  x: number;
+  y: number;
+}
+
+function mixPoint(
+  first: { x: number; y: number },
+  second: { x: number; y: number },
+  amount: number
+): { x: number; y: number } {
+  return {
+    x: first.x + (second.x - first.x) * amount,
+    y: first.y + (second.y - first.y) * amount
+  };
+}
+
+/** Splits the nearest supported segment at the closest point within maxDistance. */
+export function insertPathAnchorAtPoint(
+  pathData: string,
+  x: number,
+  y: number,
+  maxDistance = 16
+): InsertedPathAnchor | null {
+  if (![x, y, maxDistance].every(Number.isFinite) || maxDistance < 0) return null;
+  const segments = parseEditablePathSegments(pathData);
+  if (!segments) return null;
+
+  let best: { index: number; t: number; distance: number } | null = null;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (segment.command !== "L" && segment.command !== "Q" && segment.command !== "C") continue;
+    const start = { x: segment.startX ?? 0, y: segment.startY ?? 0 };
+    const end = segment.command === "L"
+      ? { x: segment.values[0], y: segment.values[1] }
+      : segment.command === "Q"
+        ? { x: segment.values[2], y: segment.values[3] }
+        : { x: segment.values[4], y: segment.values[5] };
+
+    for (let step = 1; step < 32; step += 1) {
+      const t = step / 32;
+      let point: { x: number; y: number };
+      if (segment.command === "L") {
+        point = mixPoint(start, end, t);
+      } else if (segment.command === "Q") {
+        const control = { x: segment.values[0], y: segment.values[1] };
+        point = mixPoint(mixPoint(start, control, t), mixPoint(control, end, t), t);
+      } else {
+        const control1 = { x: segment.values[0], y: segment.values[1] };
+        const control2 = { x: segment.values[2], y: segment.values[3] };
+        const a = mixPoint(start, control1, t);
+        const b = mixPoint(control1, control2, t);
+        const c = mixPoint(control2, end, t);
+        point = mixPoint(mixPoint(a, b, t), mixPoint(b, c, t), t);
+      }
+      const distance = Math.hypot(point.x - x, point.y - y);
+      if (!best || distance < best.distance) best = { index, t, distance };
+    }
+  }
+  if (!best || best.distance > maxDistance) return null;
+
+  const segment = segments[best.index];
+  const start = { x: segment.startX ?? 0, y: segment.startY ?? 0 };
+  if (segment.command === "L") {
+    const end = { x: segment.values[0], y: segment.values[1] };
+    const midpoint = mixPoint(start, end, best.t);
+    segments.splice(best.index, 1,
+      { command: "L", values: [midpoint.x, midpoint.y], startX: start.x, startY: start.y },
+      { command: "L", values: [end.x, end.y], startX: midpoint.x, startY: midpoint.y }
+    );
+    return { d: serializeEditablePathSegments(segments), index: best.index + 1, x: midpoint.x, y: midpoint.y };
+  }
+
+  if (segment.command === "Q") {
+    const control = { x: segment.values[0], y: segment.values[1] };
+    const end = { x: segment.values[2], y: segment.values[3] };
+    const firstControl = mixPoint(start, control, best.t);
+    const secondControl = mixPoint(control, end, best.t);
+    const midpoint = mixPoint(firstControl, secondControl, best.t);
+    segments.splice(best.index, 1,
+      { command: "Q", values: [firstControl.x, firstControl.y, midpoint.x, midpoint.y], startX: start.x, startY: start.y },
+      { command: "Q", values: [secondControl.x, secondControl.y, end.x, end.y], startX: midpoint.x, startY: midpoint.y }
+    );
+    return { d: serializeEditablePathSegments(segments), index: best.index + 1, x: midpoint.x, y: midpoint.y };
+  }
+
+  const control1 = { x: segment.values[0], y: segment.values[1] };
+  const control2 = { x: segment.values[2], y: segment.values[3] };
+  const end = { x: segment.values[4], y: segment.values[5] };
+  const a = mixPoint(start, control1, best.t);
+  const b = mixPoint(control1, control2, best.t);
+  const c = mixPoint(control2, end, best.t);
+  const d = mixPoint(a, b, best.t);
+  const e = mixPoint(b, c, best.t);
+  const midpoint = mixPoint(d, e, best.t);
+  segments.splice(best.index, 1,
+    { command: "C", values: [a.x, a.y, d.x, d.y, midpoint.x, midpoint.y], startX: start.x, startY: start.y },
+    { command: "C", values: [e.x, e.y, c.x, c.y, end.x, end.y], startX: midpoint.x, startY: midpoint.y }
+  );
+  return { d: serializeEditablePathSegments(segments), index: best.index + 1, x: midpoint.x, y: midpoint.y };
+}
+
+/** Removes a non-initial anchor by removing its incoming segment. */
+export function removePathAnchor(pathData: string, anchorIndex: number): string | null {
+  if (!Number.isInteger(anchorIndex) || anchorIndex <= 0) return null;
+  const segments = parseEditablePathSegments(pathData);
+  const segment = segments?.[anchorIndex];
+  if (!segments || !segment || segment.command === "M" || segment.command === "Z") return null;
+  segments.splice(anchorIndex, 1);
+  if (!segments.some((item) => item.command === "L" || item.command === "Q" || item.command === "C")) return null;
   return serializeEditablePathSegments(segments);
 }
 
