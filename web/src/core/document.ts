@@ -588,7 +588,7 @@ function parseEditablePathSegments(pathData: string): EditablePathSegment[] | nu
     if (upper === "M" || upper === "L") {
       const x = values[0] + (relative ? currentX : 0);
       const y = values[1] + (relative ? currentY : 0);
-      const command = upper === "M" && !hasMove ? "M" : "L";
+      const command = upper === "M" ? "M" : "L";
       segment = { command, values: [x, y] };
       if (command === "M") {
         subpathX = x;
