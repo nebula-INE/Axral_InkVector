@@ -7,6 +7,8 @@ import {
   createLayer,
   getPathAlignmentDeltas,
   getPathsIntersectingBounds,
+  getEditablePathAnchors,
+  movePathAnchor,
   expandGroupedPathReferences,
   getPathGroupId,
   getPathGroupIds,
@@ -27,6 +29,37 @@ import {
 } from "./document";
 
 describe("InkVector document foundation", () => {
+
+  it("lists editable path anchors for M, Q, L, H and V commands", () => {
+    expect(getEditablePathAnchors("M 0 0 Q 10 20 20 0 L 30 10")).toEqual([
+      { index: 0, x: 0, y: 0 },
+      { index: 1, x: 20, y: 0 },
+      { index: 2, x: 30, y: 10 }
+    ]);
+    expect(getEditablePathAnchors("M 10 10 H 40 V 50")).toEqual([
+      { index: 0, x: 10, y: 10 },
+      { index: 1, x: 40, y: 10 },
+      { index: 2, x: 40, y: 50 }
+    ]);
+  });
+
+  it("moves an anchor and keeps its incoming quadratic or cubic handle attached", () => {
+    expect(movePathAnchor("M 0 0 Q 10 20 20 0 L 30 10", 1, 25, 5))
+      .toBe("M 0 0 Q 15 25 25 5 L 30 10");
+    expect(movePathAnchor("M 0 0 C 5 0 10 10 15 10", 1, 20, 20))
+      .toBe("M 0 0 C 5 0 15 20 20 20");
+  });
+
+  it("normalizes relative commands and rejects unsupported arc paths safely", () => {
+    expect(getEditablePathAnchors("m 10 10 h 20 v 10")).toEqual([
+      { index: 0, x: 10, y: 10 },
+      { index: 1, x: 30, y: 10 },
+      { index: 2, x: 30, y: 20 }
+    ]);
+    expect(getEditablePathAnchors("M 10 10 A 5 5 0 0 1 20 20")).toBeNull();
+    expect(movePathAnchor("M 10 10 A 5 5 0 0 1 20 20", 0, 0, 0)).toBeNull();
+  });
+
   it("creates a valid empty document with one editable layer", () => {
     const document = createDocument(640, 480);
     expect(document.version).toBe(1);
