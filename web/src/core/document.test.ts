@@ -8,7 +8,9 @@ import {
   getPathAlignmentDeltas,
   getPathsIntersectingBounds,
   getEditablePathAnchors,
+  getEditablePathHandles,
   movePathAnchor,
+  movePathHandle,
   expandGroupedPathReferences,
   getPathGroupId,
   getPathGroupIds,
@@ -58,6 +60,22 @@ describe("InkVector document foundation", () => {
       .toBe("M 0 0 Q 15 25 25 5 L 30 10");
     expect(movePathAnchor("M 0 0 C 5 0 10 10 15 10", 1, 20, 20))
       .toBe("M 0 0 C 5 0 15 20 20 20");
+  });
+
+  it("exposes quadratic and cubic Bézier control handles with their anchor points", () => {
+    expect(getEditablePathHandles("M 0 0 Q 10 20 20 0 C 25 0 30 10 40 10")).toEqual([
+      { index: 1, role: "quadratic-control", x: 10, y: 20, anchorX: 0, anchorY: 0 },
+      { index: 2, role: "cubic-control1", x: 25, y: 0, anchorX: 20, anchorY: 0 },
+      { index: 2, role: "cubic-control2", x: 30, y: 10, anchorX: 40, anchorY: 10 }
+    ]);
+  });
+
+  it("moves Bézier control handles independently from path anchors", () => {
+    expect(movePathHandle("M 0 0 Q 10 20 20 0", 1, "quadratic-control", 8, 18))
+      .toBe("M 0 0 Q 8 18 20 0");
+    expect(movePathHandle("M 0 0 C 5 0 10 10 15 10", 1, "cubic-control2", 12, 14))
+      .toBe("M 0 0 C 5 0 12 14 15 10");
+    expect(movePathHandle("M 0 0 L 10 10", 1, "quadratic-control", 2, 2)).toBeNull();
   });
 
   it("normalizes relative commands and rejects unsupported arc paths safely", () => {
