@@ -850,7 +850,7 @@ export default function App() {
               <button type="button" onClick={() => zoomBy(1.25)} aria-label="拡大" title="拡大">＋</button>
               <button type="button" className="zoom-reset" onClick={resetViewport} title="表示をリセット">全体表示</button>
             </div>
-            <span className="mode-label">{tool === "node" ? "ノード編集：アンカーポイントをドラッグ" : {tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "ドラッグで範囲選択・Shift+クリックで追加選択" : "ドラッグでキャンバスを移動"}</span>
+            <span className="mode-label">{tool === "node" ? "ノード編集：アンカーポイントをドラッグ" : tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "ドラッグで範囲選択・Shift+クリックで追加選択" : "ドラッグでキャンバスを移動"}</span>
           </div>
           <div className="canvas-stage" onWheel={onCanvasWheel}>
             <svg ref={svgRef} className="artboard" viewBox={`0 0 ${document.width} ${document.height}`}
