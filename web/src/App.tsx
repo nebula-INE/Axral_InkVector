@@ -1059,7 +1059,7 @@ export default function App() {
               <p className="inspector-note">{tool === "node" ? (getEditablePathAnchors(selectedPath.d) === null ? "このパスのSVGコマンドはノード編集に未対応です。M / L / H / V / Q / C を使用するパスに対応します。" : "表示されたアンカーポイントをドラッグして形状を編集できます。編集はUndoで戻せます。") : "パスを選択中です。ドラッグまたは矢印キーで移動できます。"}</p>
               {tool === "node" && activeNodeIndex !== null && (
                 <div className="object-actions">
-                  <button className="object-action-button danger" disabled={(selectedLayer?.locked ?? true) || activeNodeIndex === 0}
+                  <button className="object-action-button danger" disabled={(selectedLayer?.locked ?? true) || removePathAnchor(selectedPath.d, activeNodeIndex) === null}
                     onClick={deleteActiveNode}>選択ノードを削除</button>
                 </div>
               )}
