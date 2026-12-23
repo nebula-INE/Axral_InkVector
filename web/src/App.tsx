@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent, type ReactNode, type WheelEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent, type ReactNode, type WheelEvent } from "react";
 import {
   addLayer,
   buildPathGroupTree,
@@ -15,6 +15,8 @@ import {
   getPathsIntersectingBounds,
   getEditablePathAnchors,
   getEditablePathHandles,
+  insertPathAnchorAtPoint,
+  removePathAnchor,
   movePathAnchor,
   movePathHandle,
   type EditablePathHandleRole,
@@ -264,6 +266,14 @@ export default function App() {
       layerId: copy.layerId, pathId: copy.newPathId,
       x: copy.x + 12, y: copy.y + 12, width: copy.width, height: copy.height
     })));
+  }
+
+  function deleteActiveNode() {
+    if (tool !== "node" || activeNodeIndex === null || !selectedPath || !selectedLayer || selectedLayer.locked) return;
+    const updated = removePathAnchor(selectedPath.d, activeNodeIndex);
+    if (updated === null) return;
+    commitDocument((current) => updatePath(current, selectedLayer.id, selectedPath.id, { d: updated }));
+    setActiveNodeIndex(null);
   }
 
   function deleteSelection() {
@@ -681,6 +691,51 @@ export default function App() {
     drawingKind.current = null;
   }
 
+  function onCanvasDoubleClick(event: ReactMouseEvent<SVGSVGElement>) {
+    if (tool !== "node") return;
+    const target = event.target as SVGElement;
+    const pathElement = target.closest<SVGPathElement>("path[data-path-id]");
+    const pathId = pathElement?.dataset.pathId;
+    const layerId = pathElement?.dataset.layerId;
+    const layer = document.layers.find((item) => item.id === layerId);
+    const path = layer?.paths.find((item) => item.id === pathId);
+    if (!pathElement || !path || !layer || layer.locked || !layerId || !pathId) return;
+
+    const matrix = event.currentTarget.getScreenCTM();
+    if (!matrix) return;
+    const screenPoint = event.currentTarget.createSVGPoint();
+    screenPoint.x = event.clientX;
+    screenPoint.y = event.clientY;
+    const point = screenPoint.matrixTransform(matrix.inverse());
+    const inserted = insertPathAnchorAtPoint(
+      path.d,
+      point.x - (path.offsetX ?? 0),
+      point.y - (path.offsetY ?? 0)
+    );
+    if (!inserted) return;
+
+    const bounds = pathElement.getBBox();
+    commitDocument((current) => updatePath(current, layerId, pathId, { d: inserted.d }));
+    setActiveLayerId(layerId);
+    setSelectedLayerId(layerId);
+    setSelectedPathId(pathId);
+    setSelectedObjects([{
+      layerId, pathId,
+      x: bounds.x + (path.offsetX ?? 0),
+      y: bounds.y + (path.offsetY ?? 0),
+      width: bounds.width,
+      height: bounds.height
+    }]);
+    setSelectionBounds({
+      x: bounds.x + (path.offsetX ?? 0),
+      y: bounds.y + (path.offsetY ?? 0),
+      width: bounds.width,
+      height: bounds.height
+    });
+    setActiveNodeIndex(inserted.index);
+    event.preventDefault();
+  }
+
   function exportSvg() {
     const blob = new Blob([serializeSvg(document)], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -785,11 +840,18 @@ export default function App() {
         clearSelection();
         return;
       }
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        setTool("node");
+        setActiveNodeIndex(null);
+        return;
+      }
       if (selectedObjects.length === 0) return;
 
       if (event.key === "Delete" || event.key === "Backspace") {
         event.preventDefault();
-        deleteSelection();
+        if (tool === "node" && activeNodeIndex !== null && selectedPath) deleteActiveNode();
+        else deleteSelection();
         return;
       }
 
@@ -819,7 +881,7 @@ export default function App() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [selectedPathId, selectedLayerId, selectedPath, selectedLayer, selectedObjects]);
+  }, [selectedPathId, selectedLayerId, selectedPath, selectedLayer, selectedObjects, tool, activeNodeIndex]);
 
   return (
     <main className="app-shell">
@@ -857,12 +919,12 @@ export default function App() {
               <button type="button" onClick={() => zoomBy(1.25)} aria-label="拡大" title="拡大">＋</button>
               <button type="button" className="zoom-reset" onClick={resetViewport} title="表示をリセット">全体表示</button>
             </div>
-            <span className="mode-label">{tool === "node" ? "ノード編集：アンカーポイントをドラッグ" : tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "ドラッグで範囲選択・Shift+クリックで追加選択" : "ドラッグでキャンバスを移動"}</span>
+            <span className="mode-label">{tool === "node" ? "ノード編集：ドラッグで形状変更／ダブルクリックでノード追加" : tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "ドラッグで範囲選択・Shift+クリックで追加選択" : "ドラッグでキャンバスを移動"}</span>
           </div>
           <div className="canvas-stage" onWheel={onCanvasWheel}>
             <svg ref={svgRef} className="artboard" viewBox={`0 0 ${document.width} ${document.height}`}
               onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
-              onPointerCancel={onPointerUp} style={{
+              onPointerCancel={onPointerUp} onDoubleClick={onCanvasDoubleClick} style={{
                 touchAction: "none",
                 cursor: tool === "select" ? "move" : tool === "hand" ? "grab" : "crosshair",
                 transform: `translate(${viewport.panX}px, ${viewport.panY}px) scale(${viewport.zoom})`,
@@ -995,6 +1057,12 @@ export default function App() {
           ) : selectedPath ? (
             <>
               <p className="inspector-note">{tool === "node" ? (getEditablePathAnchors(selectedPath.d) === null ? "このパスのSVGコマンドはノード編集に未対応です。M / L / H / V / Q / C を使用するパスに対応します。" : "表示されたアンカーポイントをドラッグして形状を編集できます。編集はUndoで戻せます。") : "パスを選択中です。ドラッグまたは矢印キーで移動できます。"}</p>
+              {tool === "node" && activeNodeIndex !== null && (
+                <div className="object-actions">
+                  <button className="object-action-button danger" disabled={(selectedLayer?.locked ?? true) || activeNodeIndex === 0}
+                    onClick={deleteActiveNode}>選択ノードを削除</button>
+                </div>
+              )}
               <div className="object-actions">
                 <button className="object-action-button" disabled={selectedLayer?.locked ?? true} onClick={duplicateSelection}>複製</button>
                 <button className="object-action-button danger" disabled={selectedLayer?.locked ?? true} onClick={deleteSelection}>削除</button>
