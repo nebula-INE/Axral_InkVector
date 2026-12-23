@@ -14,7 +14,10 @@ import {
   getPathAlignmentDeltas,
   getPathsIntersectingBounds,
   getEditablePathAnchors,
+  getEditablePathHandles,
   movePathAnchor,
+  movePathHandle,
+  type EditablePathHandleRole,
   moveLayer,
   pathDataFromPoints,
   pathDataForShape,
@@ -57,7 +60,9 @@ type MarqueeDragState = {
   additive: boolean;
   baseSelection: SelectedObject[];
 };
-type NodeDragState = { layerId: string; pathId: string; nodeIndex: number };
+type NodeDragState =
+  | { layerId: string; pathId: string; nodeIndex: number; mode: "anchor" }
+  | { layerId: string; pathId: string; nodeIndex: number; mode: "handle"; handleRole: EditablePathHandleRole };
 
 function isHexColor(value: string): boolean {
   return /^#[0-9a-f]{6}$/i.test(value);
@@ -405,10 +410,13 @@ export default function App() {
         const layerId = handle.dataset.layerId;
         const pathId = handle.dataset.pathId;
         const nodeIndex = Number(handle.dataset.nodeIndex);
+        const handleRole = handle.dataset.handleRole as EditablePathHandleRole | undefined;
         const layer = document.layers.find((item) => item.id === layerId);
         const path = layer?.paths.find((item) => item.id === pathId);
         if (!layerId || !pathId || !layer || layer.locked || !path || !Number.isInteger(nodeIndex)) return;
-        nodeDragging.current = { layerId, pathId, nodeIndex };
+        nodeDragging.current = handleRole
+          ? { layerId, pathId, nodeIndex, mode: "handle", handleRole }
+          : { layerId, pathId, nodeIndex, mode: "anchor" };
         gestureStart.current = document;
         setActiveNodeIndex(nodeIndex);
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -557,12 +565,11 @@ export default function App() {
       const layer = document.layers.find((item) => item.id === nodeDrag.layerId);
       const path = layer?.paths.find((item) => item.id === nodeDrag.pathId);
       if (!layer || !path || layer.locked) return;
-      const updatedPathData = movePathAnchor(
-        path.d,
-        nodeDrag.nodeIndex,
-        point.x - (path.offsetX ?? 0),
-        point.y - (path.offsetY ?? 0)
-      );
+      const localX = point.x - (path.offsetX ?? 0);
+      const localY = point.y - (path.offsetY ?? 0);
+      const updatedPathData = nodeDrag.mode === "anchor"
+        ? movePathAnchor(path.d, nodeDrag.nodeIndex, localX, localY)
+        : movePathHandle(path.d, nodeDrag.nodeIndex, nodeDrag.handleRole, localX, localY);
       if (updatedPathData !== null) {
         updateDocumentTransient((current) => updatePath(
           current, nodeDrag.layerId, nodeDrag.pathId, { d: updatedPathData }
@@ -870,14 +877,31 @@ export default function App() {
                   strokeLinecap="round" strokeLinejoin="round" opacity={layer.opacity}
                   pointerEvents={tool === "select" || tool === "node" ? "visiblePainted" : "none"} />)
               )}
-              {tool === "node" && selectedPath && selectedLayer && !selectedLayer.locked &&
-                (getEditablePathAnchors(selectedPath.d) ?? []).map((anchor) => (
-                  <circle key={anchor.index} data-node-index={anchor.index}
-                    data-path-id={selectedPath.id} data-layer-id={selectedLayer.id}
-                    className={activeNodeIndex === anchor.index ? "node-handle active" : "node-handle"}
-                    cx={anchor.x + (selectedPath.offsetX ?? 0)}
-                    cy={anchor.y + (selectedPath.offsetY ?? 0)} r={4.5} />
-                ))}
+              {tool === "node" && selectedPath && selectedLayer && !selectedLayer.locked && (
+                <>
+                  {(getEditablePathHandles(selectedPath.d) ?? []).map((handle) => (
+                    <g key={`${handle.index}:${handle.role}`}>
+                      <line className="node-handle-line"
+                        x1={handle.anchorX + (selectedPath.offsetX ?? 0)}
+                        y1={handle.anchorY + (selectedPath.offsetY ?? 0)}
+                        x2={handle.x + (selectedPath.offsetX ?? 0)}
+                        y2={handle.y + (selectedPath.offsetY ?? 0)} />
+                      <circle data-node-index={handle.index} data-handle-role={handle.role}
+                        data-path-id={selectedPath.id} data-layer-id={selectedLayer.id}
+                        className="node-handle control-handle"
+                        cx={handle.x + (selectedPath.offsetX ?? 0)}
+                        cy={handle.y + (selectedPath.offsetY ?? 0)} r={4} />
+                    </g>
+                  ))}
+                  {(getEditablePathAnchors(selectedPath.d) ?? []).map((anchor) => (
+                    <circle key={anchor.index} data-node-index={anchor.index}
+                      data-path-id={selectedPath.id} data-layer-id={selectedLayer.id}
+                      className={activeNodeIndex === anchor.index ? "node-handle active" : "node-handle"}
+                      cx={anchor.x + (selectedPath.offsetX ?? 0)}
+                      cy={anchor.y + (selectedPath.offsetY ?? 0)} r={4.5} />
+                  ))}
+                </>
+              )}
               {selectedObjects.map((item) => {
                 const layer = document.layers.find((candidate) => candidate.id === item.layerId);
                 return layer?.visible ? (
