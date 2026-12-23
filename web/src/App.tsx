@@ -13,6 +13,8 @@ import {
   ungroupPaths,
   getPathAlignmentDeltas,
   getPathsIntersectingBounds,
+  getEditablePathAnchors,
+  movePathAnchor,
   moveLayer,
   pathDataFromPoints,
   pathDataForShape,
@@ -37,7 +39,7 @@ import {
 } from "./core/history";
 import { clampCanvasZoom, zoomViewportAt, type CanvasViewport } from "./core/viewport";
 
-type Tool = "pen" | "select" | "hand" | "rectangle" | "ellipse" | "line";
+type Tool = "pen" | "select" | "node" | "hand" | "rectangle" | "ellipse" | "line";
 type SelectionBounds = { x: number; y: number; width: number; height: number };
 type SelectedObject = PathBounds;
 type DragState = {
@@ -55,6 +57,7 @@ type MarqueeDragState = {
   additive: boolean;
   baseSelection: SelectedObject[];
 };
+type NodeDragState = { layerId: string; pathId: string; nodeIndex: number };
 
 function isHexColor(value: string): boolean {
   return /^#[0-9a-f]{6}$/i.test(value);
@@ -82,6 +85,8 @@ export default function App() {
   const drawingKind = useRef<"pen" | "rectangle" | "ellipse" | "line" | null>(null);
   const gestureStart = useRef<VectorDocument | null>(null);
   const dragging = useRef<DragState | null>(null);
+  const nodeDragging = useRef<NodeDragState | null>(null);
+  const [activeNodeIndex, setActiveNodeIndex] = useState<number | null>(null);
   const marquee = useRef<MarqueeDragState | null>(null);
   const panDrag = useRef<{ startX: number; startY: number; startPanX: number; startPanY: number } | null>(null);
   const activeLayer = document.layers.find((layer) => layer.id === activeLayerId) ?? document.layers[0];
@@ -392,6 +397,54 @@ export default function App() {
       return;
     }
 
+
+    if (tool === "node") {
+      const target = event.target as SVGElement;
+      const handle = target.closest<SVGCircleElement>("circle[data-node-index][data-path-id][data-layer-id]");
+      if (handle) {
+        const layerId = handle.dataset.layerId;
+        const pathId = handle.dataset.pathId;
+        const nodeIndex = Number(handle.dataset.nodeIndex);
+        const layer = document.layers.find((item) => item.id === layerId);
+        const path = layer?.paths.find((item) => item.id === pathId);
+        if (!layer || layer.locked || !path || !Number.isInteger(nodeIndex)) return;
+        nodeDragging.current = { layerId, pathId, nodeIndex };
+        gestureStart.current = document;
+        setActiveNodeIndex(nodeIndex);
+        event.currentTarget.setPointerCapture(event.pointerId);
+        return;
+      }
+
+      const pathElement = target.closest("path[data-path-id]") as SVGPathElement | null;
+      const pathId = pathElement?.dataset.pathId;
+      const layerId = pathElement?.dataset.layerId;
+      const layer = document.layers.find((item) => item.id === layerId);
+      const path = layer?.paths.find((item) => item.id === pathId);
+      if (!pathElement || !path || !layer || !pathId || !layerId) {
+        setSelectedPathId(null);
+        setSelectedLayerId(null);
+        setSelectedObjects([]);
+        setSelectionBounds(null);
+        setActiveNodeIndex(null);
+        return;
+      }
+      const box = pathElement.getBBox();
+      const selected = {
+        layerId, pathId,
+        x: box.x + (path.offsetX ?? 0),
+        y: box.y + (path.offsetY ?? 0),
+        width: box.width,
+        height: box.height
+      };
+      setActiveLayerId(layerId);
+      setSelectedLayerId(layerId);
+      setSelectedPathId(pathId);
+      setSelectedObjects([selected]);
+      setSelectionBounds(boundsForSelection([selected]));
+      setActiveNodeIndex(null);
+      return;
+    }
+
     if (tool === "select") {
       const target = event.target as SVGElement;
       const pathElement = target.closest("path[data-path-id]") as SVGPathElement | null;
@@ -497,6 +550,27 @@ export default function App() {
       return;
     }
 
+
+    const nodeDrag = nodeDragging.current;
+    if (nodeDrag) {
+      const point = pointFromEvent(event);
+      const layer = document.layers.find((item) => item.id === nodeDrag.layerId);
+      const path = layer?.paths.find((item) => item.id === nodeDrag.pathId);
+      if (!layer || !path || layer.locked) return;
+      const updatedPathData = movePathAnchor(
+        path.d,
+        nodeDrag.nodeIndex,
+        point.x - (path.offsetX ?? 0),
+        point.y - (path.offsetY ?? 0)
+      );
+      if (updatedPathData !== null) {
+        updateDocumentTransient((current) => updatePath(
+          current, nodeDrag.layerId, nodeDrag.pathId, { d: updatedPathData }
+        ));
+      }
+      return;
+    }
+
     const pathId = activePathRef.current;
     if (drawing.current && pathId && drawingKind.current) {
       const nextPoint = pointFromEvent(event);
@@ -590,9 +664,10 @@ export default function App() {
         return path && path.d.length === 0 ? { ...current, present: originalDocument } : current;
       });
     }
-    if (drawing.current || dragging.current) finishGesture();
+    if (drawing.current || dragging.current || nodeDragging.current) finishGesture();
     drawing.current = false;
     dragging.current = null;
+    nodeDragging.current = null;
     samples.current = [];
     activePathRef.current = null;
     drawingStartPoint.current = null;
@@ -757,6 +832,7 @@ export default function App() {
         <aside className="tool-rail" aria-label="ツール">
           <button className={tool === "select" ? "tool active" : "tool"} title="選択" onClick={() => setTool("select")}>↖</button>
           <button className={tool === "pen" ? "tool active" : "tool"} title="ペン" onClick={() => setTool("pen")}>✎</button>
+          <button className={tool === "node" ? "tool active" : "tool"} title="ノード編集 (A)" onClick={() => { setTool("node"); setActiveNodeIndex(null); }}>A</button>
           <button className={tool === "rectangle" ? "tool active" : "tool"} title="四角形" onClick={() => setTool("rectangle")}>▭</button>
           <button className={tool === "ellipse" ? "tool active" : "tool"} title="楕円" onClick={() => setTool("ellipse")}>◯</button>
           <button className={tool === "line" ? "tool active" : "tool"} title="直線" onClick={() => setTool("line")}>／</button>
@@ -774,7 +850,7 @@ export default function App() {
               <button type="button" onClick={() => zoomBy(1.25)} aria-label="拡大" title="拡大">＋</button>
               <button type="button" className="zoom-reset" onClick={resetViewport} title="表示をリセット">全体表示</button>
             </div>
-            <span className="mode-label">{tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "ドラッグで範囲選択・Shift+クリックで追加選択" : "ドラッグでキャンバスを移動"}</span>
+            <span className="mode-label">{tool === "node" ? "ノード編集：アンカーポイントをドラッグ" : {tool === "pen" ? "ペンで描画（曲線補間）" : tool === "rectangle" ? "ドラッグで四角形を作成" : tool === "ellipse" ? "ドラッグで楕円を作成" : tool === "line" ? "ドラッグで直線を作成" : tool === "select" ? "ドラッグで範囲選択・Shift+クリックで追加選択" : "ドラッグでキャンバスを移動"}</span>
           </div>
           <div className="canvas-stage" onWheel={onCanvasWheel}>
             <svg ref={svgRef} className="artboard" viewBox={`0 0 ${document.width} ${document.height}`}
@@ -792,8 +868,16 @@ export default function App() {
                     ? `translate(${path.offsetX ?? 0} ${path.offsetY ?? 0})` : undefined}
                   stroke={path.stroke} strokeWidth={path.strokeWidth} fill={path.fill}
                   strokeLinecap="round" strokeLinejoin="round" opacity={layer.opacity}
-                  pointerEvents={tool === "select" ? "visiblePainted" : "none"} />)
+                  pointerEvents={tool === "select" || tool === "node" ? "visiblePainted" : "none"} />)
               )}
+              {tool === "node" && selectedPath && selectedLayer && !selectedLayer.locked &&
+                (getEditablePathAnchors(selectedPath.d) ?? []).map((anchor) => (
+                  <circle key={anchor.index} data-node-index={anchor.index}
+                    data-path-id={selectedPath.id} data-layer-id={selectedLayer.id}
+                    className={activeNodeIndex === anchor.index ? "node-handle active" : "node-handle"}
+                    cx={anchor.x + (selectedPath.offsetX ?? 0)}
+                    cy={anchor.y + (selectedPath.offsetY ?? 0)} r={4.5} />
+                ))}
               {selectedObjects.map((item) => {
                 const layer = document.layers.find((candidate) => candidate.id === item.layerId);
                 return layer?.visible ? (
@@ -886,7 +970,7 @@ export default function App() {
             </>
           ) : selectedPath ? (
             <>
-              <p className="inspector-note">パスを選択中です。ドラッグまたは矢印キーで移動できます。</p>
+              <p className="inspector-note">{tool === "node" ? (getEditablePathAnchors(selectedPath.d) === null ? "このパスのSVGコマンドはノード編集に未対応です。M / L / H / V / Q / C を使用するパスに対応します。" : "表示されたアンカーポイントをドラッグして形状を編集できます。編集はUndoで戻せます。") : "パスを選択中です。ドラッグまたは矢印キーで移動できます。"}</p>
               <div className="object-actions">
                 <button className="object-action-button" disabled={selectedLayer?.locked ?? true} onClick={duplicateSelection}>複製</button>
                 <button className="object-action-button danger" disabled={selectedLayer?.locked ?? true} onClick={deleteSelection}>削除</button>
