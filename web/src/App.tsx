@@ -407,7 +407,7 @@ export default function App() {
         const nodeIndex = Number(handle.dataset.nodeIndex);
         const layer = document.layers.find((item) => item.id === layerId);
         const path = layer?.paths.find((item) => item.id === pathId);
-        if (!layer || layer.locked || !path || !Number.isInteger(nodeIndex)) return;
+        if (!layerId || !pathId || !layer || layer.locked || !path || !Number.isInteger(nodeIndex)) return;
         nodeDragging.current = { layerId, pathId, nodeIndex };
         gestureStart.current = document;
         setActiveNodeIndex(nodeIndex);
