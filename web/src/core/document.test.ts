@@ -9,6 +9,8 @@ import {
   getPathsIntersectingBounds,
   getEditablePathAnchors,
   getEditablePathHandles,
+  insertPathAnchorAtPoint,
+  removePathAnchor,
   movePathAnchor,
   movePathHandle,
   expandGroupedPathReferences,
@@ -76,6 +78,30 @@ describe("InkVector document foundation", () => {
     expect(movePathHandle("M 0 0 C 5 0 10 10 15 10", 1, "cubic-control2", 12, 14))
       .toBe("M 0 0 C 5 0 12 14 15 10");
     expect(movePathHandle("M 0 0 L 10 10", 1, "quadratic-control", 2, 2)).toBeNull();
+  });
+
+  it("inserts anchors by splitting lines and quadratic/cubic Bézier segments", () => {
+    const line = insertPathAnchorAtPoint("M 0 0 L 100 0", 50, 1);
+    expect(line).toEqual({ d: "M 0 0 L 50 0 L 100 0", index: 2, x: 50, y: 0 });
+
+    const quadratic = insertPathAnchorAtPoint("M 0 0 Q 50 100 100 0", 50, 50);
+    expect(quadratic?.index).toBe(2);
+    expect(quadratic?.x).toBeCloseTo(50, 1);
+    expect(quadratic?.y).toBeCloseTo(50, 1);
+    expect(quadratic?.d).toContain("Q");
+
+    const cubic = insertPathAnchorAtPoint("M 0 0 C 0 100 100 100 100 0", 50, 75);
+    expect(cubic?.index).toBe(2);
+    expect(cubic?.x).toBeCloseTo(50, 1);
+    expect(cubic?.y).toBeCloseTo(75, 1);
+    expect(cubic?.d).toContain("C");
+  });
+
+  it("rejects anchor insertion far from a segment and removes non-initial anchors", () => {
+    expect(insertPathAnchorAtPoint("M 0 0 L 10 0", 200, 200)).toBeNull();
+    expect(removePathAnchor("M 0 0 L 10 0 L 20 0", 1)).toBe("M 0 0 L 20 0");
+    expect(removePathAnchor("M 0 0 L 10 0", 0)).toBeNull();
+    expect(removePathAnchor("M 0 0 L 10 0", 1)).toBeNull();
   });
 
   it("normalizes relative commands and rejects unsupported arc paths safely", () => {
