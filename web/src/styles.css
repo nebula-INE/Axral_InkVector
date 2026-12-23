@@ -47,3 +47,7 @@
 .group-tree-icon{color:#a99cff;font-size:12px}
 .group-tree-children{min-width:0}
 .group-tree-empty{margin:4px 0 0}
+
+
+.node-handle{fill:#fff;stroke:#7867eb;stroke-width:1.8;vector-effect:non-scaling-stroke;cursor:move;pointer-events:all}
+.node-handle:hover,.node-handle.active{fill:#a99cff;stroke:#fff;stroke-width:2.2}
