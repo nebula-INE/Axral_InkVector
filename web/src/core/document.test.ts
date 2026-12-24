@@ -7,6 +7,12 @@ import {
   createLayer,
   getPathAlignmentDeltas,
   getPathsIntersectingBounds,
+  getEditablePathAnchors,
+  getEditablePathHandles,
+  insertPathAnchorAtPoint,
+  removePathAnchor,
+  movePathAnchor,
+  movePathHandle,
   expandGroupedPathReferences,
   getPathGroupId,
   getPathGroupIds,
@@ -27,6 +33,87 @@ import {
 } from "./document";
 
 describe("InkVector document foundation", () => {
+
+  it("lists editable path anchors for M, Q, L, H and V commands", () => {
+    expect(getEditablePathAnchors("M 0 0 Q 10 20 20 0 L 30 10")).toEqual([
+      { index: 0, x: 0, y: 0 },
+      { index: 1, x: 20, y: 0 },
+      { index: 2, x: 30, y: 10 }
+    ]);
+    expect(getEditablePathAnchors("M 10 10 H 40 V 50")).toEqual([
+      { index: 0, x: 10, y: 10 },
+      { index: 1, x: 40, y: 10 },
+      { index: 2, x: 40, y: 50 }
+    ]);
+  });
+
+
+  it("keeps explicit move commands as separate subpaths", () => {
+    expect(getEditablePathAnchors("M 0 0 L 10 0 M 20 20 L 30 20")).toEqual([
+      { index: 0, x: 0, y: 0 },
+      { index: 1, x: 10, y: 0 },
+      { index: 2, x: 20, y: 20 },
+      { index: 3, x: 30, y: 20 }
+    ]);
+  });
+
+  it("moves an anchor and keeps its incoming quadratic or cubic handle attached", () => {
+    expect(movePathAnchor("M 0 0 Q 10 20 20 0 L 30 10", 1, 25, 5))
+      .toBe("M 0 0 Q 15 25 25 5 L 30 10");
+    expect(movePathAnchor("M 0 0 C 5 0 10 10 15 10", 1, 20, 20))
+      .toBe("M 0 0 C 5 0 15 20 20 20");
+  });
+
+  it("exposes quadratic and cubic Bézier control handles with their anchor points", () => {
+    expect(getEditablePathHandles("M 0 0 Q 10 20 20 0 C 25 0 30 10 40 10")).toEqual([
+      { index: 1, role: "quadratic-control", x: 10, y: 20, anchorX: 0, anchorY: 0 },
+      { index: 2, role: "cubic-control1", x: 25, y: 0, anchorX: 20, anchorY: 0 },
+      { index: 2, role: "cubic-control2", x: 30, y: 10, anchorX: 40, anchorY: 10 }
+    ]);
+  });
+
+  it("moves Bézier control handles independently from path anchors", () => {
+    expect(movePathHandle("M 0 0 Q 10 20 20 0", 1, "quadratic-control", 8, 18))
+      .toBe("M 0 0 Q 8 18 20 0");
+    expect(movePathHandle("M 0 0 C 5 0 10 10 15 10", 1, "cubic-control2", 12, 14))
+      .toBe("M 0 0 C 5 0 12 14 15 10");
+    expect(movePathHandle("M 0 0 L 10 10", 1, "quadratic-control", 2, 2)).toBeNull();
+  });
+
+  it("inserts anchors by splitting lines and quadratic/cubic Bézier segments", () => {
+    const line = insertPathAnchorAtPoint("M 0 0 L 100 0", 50, 1);
+    expect(line).toEqual({ d: "M 0 0 L 50 0 L 100 0", index: 2, x: 50, y: 0 });
+
+    const quadratic = insertPathAnchorAtPoint("M 0 0 Q 50 100 100 0", 50, 50);
+    expect(quadratic?.index).toBe(2);
+    expect(quadratic?.x).toBeCloseTo(50, 1);
+    expect(quadratic?.y).toBeCloseTo(50, 1);
+    expect(quadratic?.d).toContain("Q");
+
+    const cubic = insertPathAnchorAtPoint("M 0 0 C 0 100 100 100 100 0", 50, 75);
+    expect(cubic?.index).toBe(2);
+    expect(cubic?.x).toBeCloseTo(50, 1);
+    expect(cubic?.y).toBeCloseTo(75, 1);
+    expect(cubic?.d).toContain("C");
+  });
+
+  it("rejects anchor insertion far from a segment and removes non-initial anchors", () => {
+    expect(insertPathAnchorAtPoint("M 0 0 L 10 0", 200, 200)).toBeNull();
+    expect(removePathAnchor("M 0 0 L 10 0 L 20 0", 1)).toBe("M 0 0 L 20 0");
+    expect(removePathAnchor("M 0 0 L 10 0", 0)).toBeNull();
+    expect(removePathAnchor("M 0 0 L 10 0", 1)).toBeNull();
+  });
+
+  it("normalizes relative commands and rejects unsupported arc paths safely", () => {
+    expect(getEditablePathAnchors("m 10 10 h 20 v 10")).toEqual([
+      { index: 0, x: 10, y: 10 },
+      { index: 1, x: 30, y: 10 },
+      { index: 2, x: 30, y: 20 }
+    ]);
+    expect(getEditablePathAnchors("M 10 10 A 5 5 0 0 1 20 20")).toBeNull();
+    expect(movePathAnchor("M 10 10 A 5 5 0 0 1 20 20", 0, 0, 0)).toBeNull();
+  });
+
   it("creates a valid empty document with one editable layer", () => {
     const document = createDocument(640, 480);
     expect(document.version).toBe(1);

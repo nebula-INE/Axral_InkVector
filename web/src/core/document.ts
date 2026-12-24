@@ -524,6 +524,386 @@ export function alignPaths(
   return setPathsOffsets(document, updates);
 }
 
+
+export interface EditablePathAnchor {
+  /** Index of the command segment that owns this anchor. */
+  index: number;
+  x: number;
+  y: number;
+}
+
+export type EditablePathHandleRole = "quadratic-control" | "cubic-control1" | "cubic-control2";
+
+export interface EditablePathHandle {
+  index: number;
+  role: EditablePathHandleRole;
+  x: number;
+  y: number;
+  anchorX: number;
+  anchorY: number;
+}
+
+type EditablePathSegment = {
+  command: "M" | "L" | "Q" | "C" | "Z";
+  values: number[];
+  startX?: number;
+  startY?: number;
+};
+
+function parseEditablePathSegments(pathData: string): EditablePathSegment[] | null {
+  const tokenPattern = /[a-zA-Z]|[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:e[-+]?\d+)?/gi;
+  const tokens: string[] = [];
+  let previousEnd = 0;
+  for (const match of pathData.matchAll(tokenPattern)) {
+    const gap = pathData.slice(previousEnd, match.index);
+    if (!/^[\s,]*$/.test(gap)) return null;
+    tokens.push(match[0]);
+    previousEnd = (match.index ?? 0) + match[0].length;
+  }
+  if (!/^[\s,]*$/.test(pathData.slice(previousEnd)) || tokens.length === 0) return null;
+
+  const segments: EditablePathSegment[] = [];
+  let tokenIndex = 0;
+  let activeCommand = "";
+  let currentX = 0;
+  let currentY = 0;
+  let subpathX = 0;
+  let subpathY = 0;
+  let hasMove = false;
+
+  while (tokenIndex < tokens.length) {
+    if (/^[a-z]$/i.test(tokens[tokenIndex])) {
+      activeCommand = tokens[tokenIndex];
+      tokenIndex += 1;
+      if (activeCommand.toUpperCase() === "Z") {
+        if (!hasMove) return null;
+        segments.push({ command: "Z", values: [] });
+        currentX = subpathX;
+        currentY = subpathY;
+        activeCommand = "";
+        continue;
+      }
+    }
+    if (!activeCommand) return null;
+
+    const upper = activeCommand.toUpperCase();
+    const relative = activeCommand !== upper;
+    if (!["M", "L", "H", "V", "Q", "C"].includes(upper)) return null;
+    const count = upper === "H" || upper === "V" ? 1
+      : upper === "Q" ? 4 : upper === "C" ? 6 : 2;
+    if (tokenIndex + count > tokens.length ||
+        tokens.slice(tokenIndex, tokenIndex + count).some((token) => /^[a-z]$/i.test(token))) return null;
+    const values = tokens.slice(tokenIndex, tokenIndex + count).map(Number);
+    if (!values.every(Number.isFinite)) return null;
+    tokenIndex += count;
+
+    let segment: EditablePathSegment;
+    if (upper === "M" || upper === "L") {
+      const x = values[0] + (relative ? currentX : 0);
+      const y = values[1] + (relative ? currentY : 0);
+      const command = upper === "M" ? "M" : "L";
+      segment = { command, values: [x, y], ...(command === "L" ? { startX: currentX, startY: currentY } : {}) };
+      if (command === "M") {
+        subpathX = x;
+        subpathY = y;
+        hasMove = true;
+      }
+      currentX = x;
+      currentY = y;
+      if (upper === "M") activeCommand = relative ? "l" : "L";
+    } else if (upper === "H") {
+      const startX = currentX;
+      const startY = currentY;
+      currentX = values[0] + (relative ? currentX : 0);
+      segment = { command: "L", values: [currentX, currentY], startX, startY };
+    } else if (upper === "V") {
+      const startX = currentX;
+      const startY = currentY;
+      currentY = values[0] + (relative ? currentY : 0);
+      segment = { command: "L", values: [currentX, currentY], startX, startY };
+    } else if (upper === "Q") {
+      const controlX = values[0] + (relative ? currentX : 0);
+      const controlY = values[1] + (relative ? currentY : 0);
+      const endX = values[2] + (relative ? currentX : 0);
+      const endY = values[3] + (relative ? currentY : 0);
+      segment = { command: "Q", values: [controlX, controlY, endX, endY], startX: currentX, startY: currentY };
+      currentX = endX;
+      currentY = endY;
+    } else {
+      const control1X = values[0] + (relative ? currentX : 0);
+      const control1Y = values[1] + (relative ? currentY : 0);
+      const control2X = values[2] + (relative ? currentX : 0);
+      const control2Y = values[3] + (relative ? currentY : 0);
+      const endX = values[4] + (relative ? currentX : 0);
+      const endY = values[5] + (relative ? currentY : 0);
+      segment = { command: "C", values: [control1X, control1Y, control2X, control2Y, endX, endY], startX: currentX, startY: currentY };
+      currentX = endX;
+      currentY = endY;
+    }
+    segments.push(segment);
+
+    if (tokenIndex < tokens.length && /^[a-z]$/i.test(tokens[tokenIndex])) {
+      // The next loop reads an explicit command.
+    } else if (tokenIndex < tokens.length && !activeCommand) {
+      return null;
+    }
+  }
+
+  return segments.some((segment) => segment.command === "M") ? segments : null;
+}
+
+function serializeEditablePathSegments(segments: readonly EditablePathSegment[]): string {
+  const format = (value: number) => Number(value.toFixed(2)).toString();
+  return segments.map((segment) => segment.command === "Z"
+    ? "Z"
+    : segment.command + " " + segment.values.map(format).join(" ")
+  ).join(" ");
+}
+
+/** Returns editable anchor endpoints for M/L/Q/C paths. Arc and other unsupported commands return null. */
+export function getEditablePathAnchors(pathData: string): EditablePathAnchor[] | null {
+  const segments = parseEditablePathSegments(pathData);
+  if (!segments) return null;
+  return segments.flatMap((segment, index) => {
+    if (segment.command === "M" || segment.command === "L") {
+      return [{ index, x: segment.values[0], y: segment.values[1] }];
+    }
+    if (segment.command === "Q") {
+      return [{ index, x: segment.values[2], y: segment.values[3] }];
+    }
+    if (segment.command === "C") {
+      return [{ index, x: segment.values[4], y: segment.values[5] }];
+    }
+    return [];
+  });
+}
+
+/** Moves one anchor while keeping its adjacent incoming Bézier handle attached to it. */
+export function movePathAnchor(
+  pathData: string,
+  anchorIndex: number,
+  x: number,
+  y: number
+): string | null {
+  if (!Number.isInteger(anchorIndex) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const segments = parseEditablePathSegments(pathData);
+  const segment = segments?.[anchorIndex];
+  if (!segments || !segment || segment.command === "Z") return null;
+
+  const anchor = segment.command === "M" || segment.command === "L"
+    ? { x: segment.values[0], y: segment.values[1] }
+    : segment.command === "Q"
+      ? { x: segment.values[2], y: segment.values[3] }
+      : { x: segment.values[4], y: segment.values[5] };
+  const deltaX = x - anchor.x;
+  const deltaY = y - anchor.y;
+
+  if (segment.command === "M" || segment.command === "L") {
+    segment.values[0] = x;
+    segment.values[1] = y;
+    if (segment.command === "M") {
+      const next = segments.slice(anchorIndex + 1).find((item) => item.command !== "Z");
+      if (next?.command === "Q" || next?.command === "C") {
+        next.values[0] += deltaX;
+        next.values[1] += deltaY;
+      }
+    }
+  } else if (segment.command === "Q") {
+    segment.values[0] += deltaX;
+    segment.values[1] += deltaY;
+    segment.values[2] = x;
+    segment.values[3] = y;
+  } else {
+    segment.values[2] += deltaX;
+    segment.values[3] += deltaY;
+    segment.values[4] = x;
+    segment.values[5] = y;
+  }
+
+  return serializeEditablePathSegments(segments);
+}
+
+/** Returns Bézier control points for paths supported by the Reshape tool. */
+export function getEditablePathHandles(pathData: string): EditablePathHandle[] | null {
+  const segments = parseEditablePathSegments(pathData);
+  if (!segments) return null;
+  return segments.flatMap<EditablePathHandle>((segment, index) => {
+    if (segment.command === "Q") {
+      return [{
+        index,
+        role: "quadratic-control" as const,
+        x: segment.values[0],
+        y: segment.values[1],
+        anchorX: segment.startX ?? 0,
+        anchorY: segment.startY ?? 0
+      }];
+    }
+    if (segment.command === "C") {
+      return [
+        {
+          index,
+          role: "cubic-control1" as const,
+          x: segment.values[0],
+          y: segment.values[1],
+          anchorX: segment.startX ?? 0,
+          anchorY: segment.startY ?? 0
+        },
+        {
+          index,
+          role: "cubic-control2" as const,
+          x: segment.values[2],
+          y: segment.values[3],
+          anchorX: segment.values[4],
+          anchorY: segment.values[5]
+        }
+      ];
+    }
+    return [];
+  });
+}
+
+/** Moves one Bézier control point without moving its anchor endpoints. */
+export function movePathHandle(
+  pathData: string,
+  segmentIndex: number,
+  role: EditablePathHandleRole,
+  x: number,
+  y: number
+): string | null {
+  if (!Number.isInteger(segmentIndex) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const segments = parseEditablePathSegments(pathData);
+  const segment = segments?.[segmentIndex];
+  if (!segments || !segment) return null;
+  if (role === "quadratic-control" && segment.command === "Q") {
+    segment.values[0] = x;
+    segment.values[1] = y;
+  } else if (role === "cubic-control1" && segment.command === "C") {
+    segment.values[0] = x;
+    segment.values[1] = y;
+  } else if (role === "cubic-control2" && segment.command === "C") {
+    segment.values[2] = x;
+    segment.values[3] = y;
+  } else {
+    return null;
+  }
+  return serializeEditablePathSegments(segments);
+}
+
+
+export interface InsertedPathAnchor {
+  d: string;
+  index: number;
+  x: number;
+  y: number;
+}
+
+function mixPoint(
+  first: { x: number; y: number },
+  second: { x: number; y: number },
+  amount: number
+): { x: number; y: number } {
+  return {
+    x: first.x + (second.x - first.x) * amount,
+    y: first.y + (second.y - first.y) * amount
+  };
+}
+
+/** Splits the nearest supported segment at the closest point within maxDistance. */
+export function insertPathAnchorAtPoint(
+  pathData: string,
+  x: number,
+  y: number,
+  maxDistance = 16
+): InsertedPathAnchor | null {
+  if (![x, y, maxDistance].every(Number.isFinite) || maxDistance < 0) return null;
+  const segments = parseEditablePathSegments(pathData);
+  if (!segments) return null;
+
+  let best: { index: number; t: number; distance: number } | null = null;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (segment.command !== "L" && segment.command !== "Q" && segment.command !== "C") continue;
+    const start = { x: segment.startX ?? 0, y: segment.startY ?? 0 };
+    const end = segment.command === "L"
+      ? { x: segment.values[0], y: segment.values[1] }
+      : segment.command === "Q"
+        ? { x: segment.values[2], y: segment.values[3] }
+        : { x: segment.values[4], y: segment.values[5] };
+
+    for (let step = 1; step < 32; step += 1) {
+      const t = step / 32;
+      let point: { x: number; y: number };
+      if (segment.command === "L") {
+        point = mixPoint(start, end, t);
+      } else if (segment.command === "Q") {
+        const control = { x: segment.values[0], y: segment.values[1] };
+        point = mixPoint(mixPoint(start, control, t), mixPoint(control, end, t), t);
+      } else {
+        const control1 = { x: segment.values[0], y: segment.values[1] };
+        const control2 = { x: segment.values[2], y: segment.values[3] };
+        const a = mixPoint(start, control1, t);
+        const b = mixPoint(control1, control2, t);
+        const c = mixPoint(control2, end, t);
+        point = mixPoint(mixPoint(a, b, t), mixPoint(b, c, t), t);
+      }
+      const distance = Math.hypot(point.x - x, point.y - y);
+      if (!best || distance < best.distance) best = { index, t, distance };
+    }
+  }
+  if (!best || best.distance > maxDistance) return null;
+
+  const segment = segments[best.index];
+  const start = { x: segment.startX ?? 0, y: segment.startY ?? 0 };
+  if (segment.command === "L") {
+    const end = { x: segment.values[0], y: segment.values[1] };
+    const midpoint = mixPoint(start, end, best.t);
+    segments.splice(best.index, 1,
+      { command: "L", values: [midpoint.x, midpoint.y], startX: start.x, startY: start.y },
+      { command: "L", values: [end.x, end.y], startX: midpoint.x, startY: midpoint.y }
+    );
+    return { d: serializeEditablePathSegments(segments), index: best.index + 1, x: midpoint.x, y: midpoint.y };
+  }
+
+  if (segment.command === "Q") {
+    const control = { x: segment.values[0], y: segment.values[1] };
+    const end = { x: segment.values[2], y: segment.values[3] };
+    const firstControl = mixPoint(start, control, best.t);
+    const secondControl = mixPoint(control, end, best.t);
+    const midpoint = mixPoint(firstControl, secondControl, best.t);
+    segments.splice(best.index, 1,
+      { command: "Q", values: [firstControl.x, firstControl.y, midpoint.x, midpoint.y], startX: start.x, startY: start.y },
+      { command: "Q", values: [secondControl.x, secondControl.y, end.x, end.y], startX: midpoint.x, startY: midpoint.y }
+    );
+    return { d: serializeEditablePathSegments(segments), index: best.index + 1, x: midpoint.x, y: midpoint.y };
+  }
+
+  const control1 = { x: segment.values[0], y: segment.values[1] };
+  const control2 = { x: segment.values[2], y: segment.values[3] };
+  const end = { x: segment.values[4], y: segment.values[5] };
+  const a = mixPoint(start, control1, best.t);
+  const b = mixPoint(control1, control2, best.t);
+  const c = mixPoint(control2, end, best.t);
+  const d = mixPoint(a, b, best.t);
+  const e = mixPoint(b, c, best.t);
+  const midpoint = mixPoint(d, e, best.t);
+  segments.splice(best.index, 1,
+    { command: "C", values: [a.x, a.y, d.x, d.y, midpoint.x, midpoint.y], startX: start.x, startY: start.y },
+    { command: "C", values: [e.x, e.y, c.x, c.y, end.x, end.y], startX: midpoint.x, startY: midpoint.y }
+  );
+  return { d: serializeEditablePathSegments(segments), index: best.index + 1, x: midpoint.x, y: midpoint.y };
+}
+
+/** Removes a non-initial anchor by removing its incoming segment. */
+export function removePathAnchor(pathData: string, anchorIndex: number): string | null {
+  if (!Number.isInteger(anchorIndex) || anchorIndex <= 0) return null;
+  const segments = parseEditablePathSegments(pathData);
+  const segment = segments?.[anchorIndex];
+  if (!segments || !segment || segment.command === "M" || segment.command === "Z") return null;
+  segments.splice(anchorIndex, 1);
+  if (!segments.some((item) => item.command === "L" || item.command === "Q" || item.command === "C")) return null;
+  return serializeEditablePathSegments(segments);
+}
+
 export function pathDataFromPoints(points: ReadonlyArray<{ x: number; y: number }>): string {
   if (points.length === 0) return "";
 
